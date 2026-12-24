@@ -46,9 +46,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_THICKFRAME,
+    SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 use windows::core::PWSTR;
 
@@ -629,6 +629,27 @@ pub fn clear_foreground_window() -> bool {
         return false;
     };
     set_foreground_window(shell_hwnd)
+}
+
+/// Minimize a window to the taskbar via `ShowWindow(SW_MINIMIZE)`.
+#[must_use]
+pub fn minimize_window(hwnd_val: isize) -> bool {
+    let target_hwnd = HWND(hwnd_val as *mut _);
+    unsafe { ShowWindow(target_hwnd, SW_MINIMIZE) }.as_bool()
+}
+
+/// Maximize a window via `ShowWindow(SW_MAXIMIZE)`.
+#[must_use]
+pub fn maximize_window(hwnd_val: isize) -> bool {
+    let target_hwnd = HWND(hwnd_val as *mut _);
+    unsafe { ShowWindow(target_hwnd, SW_MAXIMIZE) }.as_bool()
+}
+
+/// Restore a maximized or minimized window via `ShowWindow(SW_RESTORE)`.
+#[must_use]
+pub fn restore_window(hwnd_val: isize) -> bool {
+    let target_hwnd = HWND(hwnd_val as *mut _);
+    unsafe { ShowWindow(target_hwnd, SW_RESTORE) }.as_bool()
 }
 
 /// Politely ask a window to close itself by posting `WM_CLOSE` to it.

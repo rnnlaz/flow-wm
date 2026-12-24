@@ -110,6 +110,13 @@ pub struct FlowConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_width: Option<u32>,
 
+    /// Optional column width preset fractions of the usable monitor width (`(0.0, 1.0)`).
+    ///
+    /// When non-empty, `expand-column` and `shrink-column` step through these presets:
+    /// expanding past the largest preset maximizes the column, and shrinking past the
+    /// smallest preset minimizes the window after the boundary detent.
+    pub column_width_presets: Vec<f64>,
+
     /// Minimum column width in pixels. Columns cannot be resized below this.
     pub min_column_width_px: u32,
 
@@ -202,6 +209,7 @@ impl Default for FlowConfig {
         Self {
             columns_per_screen: 4,
             column_width: None,
+            column_width_presets: Vec::new(),
             min_column_width_px: 640,
             min_window_height_px: 100,
             min_row_height_px: 100,
@@ -1088,6 +1096,7 @@ strategy = "original_slot"
         let config = FlowConfig {
             columns_per_screen: 3,
             column_width: Some(1200),
+            column_width_presets: vec![0.33, 0.5, 0.67, 0.8],
             min_column_width_px: 400,
             min_window_height_px: 120,
             min_row_height_px: 120,

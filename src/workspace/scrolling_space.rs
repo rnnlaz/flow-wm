@@ -72,6 +72,48 @@ use crate::layout::types::{ActualLayout, AppliedLayout, MonitorInfo, Padding, Vi
 /// let (focused, _viewport_diff) = engine.focus(WindowId(3), Direction::Left).unwrap();
 /// assert_eq!(focused, WindowId(2));
 /// ```
+/// Outcome of [`ScrollingSpace::expand_column_or_maximize`].
+pub enum ExpandOutcome {
+    /// Column expanded to the next larger preset width.
+    Resized(AppliedLayout),
+    /// Column is already at or above the largest configured preset,
+    /// signaling the caller to maximize the window after any detent.
+    AtMaxPreset,
+    /// Cannot expand further (no presets configured or target not found).
+    NoOp,
+}
+
+/// Outcome of [`ScrollingSpace::shrink_column_or_minimize`].
+pub enum ShrinkOutcome {
+    /// Column shrunk to the next smaller width.
+    Resized(AppliedLayout),
+    /// Column is already at or below the smallest configured preset,
+    /// signaling the caller to minimize the window.
+    AtMinPreset,
+    /// Cannot shrink further (no presets configured or target not found).
+    NoOp,
+}
+
+/// Resolve configured preset ratios `(0.0, 1.0)` into sorted, deduplicated
+/// pixel widths clamped to `[min_px, abs_max_px - 1]`.
+fn resolve_preset_widths(ratios: &[f64], min_px: i32, abs_max_px: i32) -> Vec<i32> {
+    if abs_max_px <= min_px {
+        return Vec::new();
+    }
+    let upper = (abs_max_px - 1).max(min_px);
+    let mut px: Vec<i32> = ratios
+        .iter()
+        .copied()
+        .filter(|r| r.is_finite() && *r > 0.0 && *r < 1.0)
+        .map(|r| ((abs_max_px as f64) * r).round() as i32)
+        .map(|w| w.clamp(min_px, upper))
+        .collect();
+    px.sort_unstable();
+    px.dedup();
+    px
+}
+
+/// The scrolling space — owns virtual layout state, tracks focus, and produces applied layouts.
 pub struct ScrollingSpace {
     /// Current virtual layout (the infinite horizontal canvas).
     virtual_layout: VirtualLayout,
@@ -88,6 +130,10 @@ pub struct ScrollingSpace {
     config: MutationConfig,
     /// Saved column width before monocle mode (per column index), in pixels.
     monocle_saved_width: Option<(usize, i32)>,
+    /// Raw preset width ratios from config (retained for `reconfigure`).
+    preset_width_ratios: Vec<f64>,
+    /// Resolved pixel preset stops in ascending order.
+    preset_widths_px: Vec<i32>,
 }
 
 /// Derive the cached [`MutationConfig`] — including the slot-ladder bounds
@@ -181,6 +227,8 @@ impl ScrollingSpace {
             monitor,
             config,
             monocle_saved_width: None,
+            preset_width_ratios: Vec::new(),
+            preset_widths_px: Vec::new(),
         }
     }
 
@@ -213,9 +261,31 @@ impl ScrollingSpace {
             padding,
             columns_per_screen,
         );
+        self.preset_widths_px = resolve_preset_widths(
+            &self.preset_width_ratios,
+            self.config.min_column_width_px as i32,
+            self.config.abs_max_width,
+        );
         self.actual =
             projection::project(&self.virtual_layout, &self.monitor, &self.config.padding);
         self.actual.clone()
+    }
+
+    /// Configure preset column width ratios `(0.0, 1.0)` for `expand_column` / `shrink_column`.
+    pub fn set_column_width_presets(&mut self, ratios: &[f64]) {
+        self.preset_width_ratios = ratios.to_vec();
+        self.preset_widths_px = resolve_preset_widths(
+            ratios,
+            self.config.min_column_width_px as i32,
+            self.config.abs_max_width,
+        );
+    }
+
+    /// Look up the current column width in pixels for `window`, if present.
+    #[must_use]
+    pub fn column_width_of(&self, window: WindowId) -> Option<i32> {
+        let (col, _) = self.virtual_layout.find_window(window)?;
+        Some(self.virtual_layout.columns[col].width_px)
     }
 
     /// Get a reference to the current virtual layout.
@@ -458,6 +528,21 @@ impl ScrollingSpace {
     /// No direction is needed — the resize is independent (no neighbor compensation).
     /// `target` is the caller-resolved window (typically the OS-foreground tiled window).
     pub fn expand_column(&mut self, target: WindowId) -> Option<AppliedLayout> {
+        if !self.preset_widths_px.is_empty() {
+            let (col, _) = self.virtual_layout.find_window(target)?;
+            let w = self.virtual_layout.columns[col].width_px;
+            let abs_max = self.config.abs_max_width;
+            if w >= abs_max {
+                return None;
+            }
+            let target_px = self
+                .preset_widths_px
+                .iter()
+                .copied()
+                .find(|&p| p > w + 2)
+                .unwrap_or(abs_max);
+            return self.set_column_width(target, target_px);
+        }
         let new_layout = mutations::expand_column(&self.virtual_layout, target, &self.config)?;
         Some(self.apply_mutation(new_layout))
     }
@@ -467,8 +552,92 @@ impl ScrollingSpace {
     /// No direction is needed — the resize is independent (no neighbor compensation).
     /// `target` is the caller-resolved window (typically the OS-foreground tiled window).
     pub fn shrink_column(&mut self, target: WindowId) -> Option<AppliedLayout> {
+        if !self.preset_widths_px.is_empty() {
+            let (col, _) = self.virtual_layout.find_window(target)?;
+            let w = self.virtual_layout.columns[col].width_px;
+            let target_px = self
+                .preset_widths_px
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < w - 2)?;
+            return self.set_column_width(target, target_px);
+        }
         let new_layout = mutations::shrink_column(&self.virtual_layout, target, &self.config)?;
         Some(self.apply_mutation(new_layout))
+    }
+
+    /// Expand the target column along configured presets, signaling
+    /// [`ExpandOutcome::AtMaxPreset`] when already at or above the largest preset.
+    pub fn expand_column_or_maximize(&mut self, target: WindowId) -> ExpandOutcome {
+        if !self.preset_widths_px.is_empty() {
+            let Some((col, _)) = self.virtual_layout.find_window(target) else {
+                return ExpandOutcome::NoOp;
+            };
+            let w = self.virtual_layout.columns[col].width_px;
+            if let Some(target_px) = self
+                .preset_widths_px
+                .iter()
+                .copied()
+                .find(|&p| p > w + 2)
+            {
+                return match self.set_column_width(target, target_px) {
+                    Some(diff) => ExpandOutcome::Resized(diff),
+                    None => ExpandOutcome::NoOp,
+                };
+            }
+            return ExpandOutcome::AtMaxPreset;
+        }
+        match self.expand_column(target) {
+            Some(diff) => ExpandOutcome::Resized(diff),
+            None => ExpandOutcome::NoOp,
+        }
+    }
+
+    /// Shrink the target column along configured presets, signaling
+    /// [`ShrinkOutcome::AtMinPreset`] when already at or below the smallest preset.
+    pub fn shrink_column_or_minimize(&mut self, target: WindowId) -> ShrinkOutcome {
+        if !self.preset_widths_px.is_empty() {
+            let Some((col, _)) = self.virtual_layout.find_window(target) else {
+                return ShrinkOutcome::NoOp;
+            };
+            let w = self.virtual_layout.columns[col].width_px;
+            if let Some(target_px) = self
+                .preset_widths_px
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < w - 2)
+            {
+                return match self.set_column_width(target, target_px) {
+                    Some(diff) => ShrinkOutcome::Resized(diff),
+                    None => ShrinkOutcome::NoOp,
+                };
+            }
+            return ShrinkOutcome::AtMinPreset;
+        }
+        match self.shrink_column(target) {
+            Some(diff) => ShrinkOutcome::Resized(diff),
+            None => ShrinkOutcome::NoOp,
+        }
+    }
+
+    /// Cycle the target column width through configured presets, wrapping from
+    /// the largest preset back to the smallest.
+    pub fn cycle_column_width(&mut self, target: WindowId) -> Option<AppliedLayout> {
+        if !self.preset_widths_px.is_empty() {
+            let (col, _) = self.virtual_layout.find_window(target)?;
+            let w = self.virtual_layout.columns[col].width_px;
+            let target_px = self
+                .preset_widths_px
+                .iter()
+                .copied()
+                .find(|&p| p > w + 2)
+                .unwrap_or(self.preset_widths_px[0]);
+            return self.set_column_width(target, target_px);
+        }
+        self.expand_column(target)
+            .or_else(|| self.set_column_width(target, self.config.column_width as i32))
     }
 
     /// Set the target column width to an explicit pixel value.

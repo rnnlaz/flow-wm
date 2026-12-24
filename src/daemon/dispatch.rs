@@ -19,7 +19,9 @@ use crate::layout::types::{ActualLayout, AppliedLayout};
 use crate::registry::hooks::{add_float_hwnd, remove_float_hwnd, set_float_hwnds};
 use crate::registry::types::{FloatingState, TilingState, WindowState};
 use crate::registry::win32 as registry_win32;
-use crate::workspace::{FloatingSpace, WorkspaceId, workspace_y_offset};
+use crate::workspace::{
+    ExpandOutcome, FloatingSpace, ShrinkOutcome, WorkspaceId, workspace_y_offset,
+};
 use windows::Win32::Foundation::HWND;
 
 use super::config_derive;
@@ -67,7 +69,37 @@ fn fallback_float_size(work_area: Size) -> Size {
     }
 }
 
+/// Extra scroll ticks required at a preset boundary before triggering system
+/// minimize or maximize.
+const RESIZE_DETENT_TICKS: u8 = 3;
+
+/// Max gap between consecutive boundary detent ticks before the counter resets.
+const RESIZE_DETENT_WINDOW: Duration = Duration::from_millis(800);
+
 impl FlowWM {
+    /// Advance the boundary detent counter for `(id, dir)` (`+1` = expand, `-1` = shrink).
+    /// Returns `true` once `RESIZE_DETENT_TICKS` consecutive ticks arrive within
+    /// `RESIZE_DETENT_WINDOW`, resetting the counter on trigger.
+    fn advance_resize_detent(&mut self, id: WindowId, dir: i8) -> bool {
+        let now = std::time::Instant::now();
+        let next_count = match self.resize_detent {
+            Some((prev_id, prev_dir, count, last))
+                if prev_id == id
+                    && prev_dir == dir
+                    && now.duration_since(last) <= RESIZE_DETENT_WINDOW =>
+            {
+                count.saturating_add(1)
+            }
+            _ => 1,
+        };
+        if next_count >= RESIZE_DETENT_TICKS {
+            self.resize_detent = None;
+            true
+        } else {
+            self.resize_detent = Some((id, dir, next_count, now));
+            false
+        }
+    }
     /// Dispatch a single IPC command and return the response.
     ///
     /// Routes each [`SocketMessage`] variant to the appropriate subsystem:
@@ -126,6 +158,7 @@ impl FlowWM {
             // --- Column resize ---
             SocketMessage::ExpandColumn => self.dispatch_expand(),
             SocketMessage::ShrinkColumn => self.dispatch_shrink(),
+            SocketMessage::CycleColumnWidth => self.dispatch_cycle_column_width(),
             SocketMessage::SetColumnWidth { width_px } => self.dispatch_set_column_width(*width_px),
 
             // --- Viewport center ---
@@ -475,7 +508,12 @@ impl FlowWM {
             log::debug!("dispatch_expand: no-op (no OS-foreground window)");
             return SocketResponse::Ok;
         };
-        let Some(win) = self.registry.get_window(HWND(id.0 as *mut _)) else {
+        let hwnd = HWND(id.0 as *mut _);
+        if registry_win32::is_zoomed(hwnd) {
+            self.resize_detent = None;
+            return SocketResponse::Ok;
+        }
+        let Some(win) = self.registry.get_window(hwnd) else {
             log::debug!("dispatch_expand: no-op (foreground id not in registry)");
             return SocketResponse::Ok;
         };
@@ -483,12 +521,19 @@ impl FlowWM {
             log::debug!("dispatch_expand: no-op (focused window is not an active tile)");
             return SocketResponse::Ok;
         }
-        match self.active_scrolling_mut().expand_column(id) {
-            Some(diff) => {
+        match self.active_scrolling_mut().expand_column_or_maximize(id) {
+            ExpandOutcome::Resized(diff) => {
+                self.resize_detent = None;
                 self.animate_layout(&diff);
                 SocketResponse::Ok
             }
-            None => SocketResponse::Error {
+            ExpandOutcome::AtMaxPreset => {
+                if self.advance_resize_detent(id, 1) {
+                    let _ = registry_win32::maximize_window(id.0);
+                }
+                SocketResponse::Ok
+            }
+            ExpandOutcome::NoOp => SocketResponse::Error {
                 message: "cannot expand column".into(),
             },
         }
@@ -501,7 +546,20 @@ impl FlowWM {
             log::debug!("dispatch_shrink: no-op (no OS-foreground window)");
             return SocketResponse::Ok;
         };
-        let Some(win) = self.registry.get_window(HWND(id.0 as *mut _)) else {
+        let hwnd = HWND(id.0 as *mut _);
+        if registry_win32::is_zoomed(hwnd) {
+            self.resize_detent = None;
+            let _ = registry_win32::restore_window(id.0);
+            if self.active_scrolling().column_width_of(id).is_some() {
+                let applied = AppliedLayout {
+                    actual_layout: self.active_scrolling().actual_layout().clone(),
+                    virtual_layout: self.active_scrolling().virtual_layout().clone(),
+                };
+                self.animate_layout(&applied);
+            }
+            return SocketResponse::Ok;
+        }
+        let Some(win) = self.registry.get_window(hwnd) else {
             log::debug!("dispatch_shrink: no-op (foreground id not in registry)");
             return SocketResponse::Ok;
         };
@@ -509,13 +567,49 @@ impl FlowWM {
             log::debug!("dispatch_shrink: no-op (focused window is not an active tile)");
             return SocketResponse::Ok;
         }
-        match self.active_scrolling_mut().shrink_column(id) {
+        match self.active_scrolling_mut().shrink_column_or_minimize(id) {
+            ShrinkOutcome::Resized(diff) => {
+                self.resize_detent = None;
+                self.animate_layout(&diff);
+                SocketResponse::Ok
+            }
+            ShrinkOutcome::AtMinPreset => {
+                if self.advance_resize_detent(id, -1) {
+                    let _ = registry_win32::minimize_window(id.0);
+                }
+                SocketResponse::Ok
+            }
+            ShrinkOutcome::NoOp => SocketResponse::Error {
+                message: "cannot shrink column".into(),
+            },
+        }
+    }
+
+    /// Cycle the focused column width through configured width presets.
+    fn dispatch_cycle_column_width(&mut self) -> SocketResponse {
+        let Some(id) = self.registry.focused() else {
+            log::debug!("dispatch_cycle_column_width: no-op (no OS-foreground window)");
+            return SocketResponse::Ok;
+        };
+        let hwnd = HWND(id.0 as *mut _);
+        if registry_win32::is_zoomed(hwnd) {
+            self.resize_detent = None;
+            let _ = registry_win32::restore_window(id.0);
+        }
+        let Some(win) = self.registry.get_window(hwnd) else {
+            return SocketResponse::Ok;
+        };
+        if !matches!(win.state, WindowState::Tiling(TilingState::Active { .. })) {
+            return SocketResponse::Ok;
+        }
+        match self.active_scrolling_mut().cycle_column_width(id) {
             Some(diff) => {
+                self.resize_detent = None;
                 self.animate_layout(&diff);
                 SocketResponse::Ok
             }
             None => SocketResponse::Error {
-                message: "cannot shrink column".into(),
+                message: "cannot cycle column width".into(),
             },
         }
     }
@@ -1422,6 +1516,9 @@ impl FlowWM {
                     layout_config.padding,
                     columns_per_screen,
                 );
+                workspace
+                    .scrolling
+                    .set_column_width_presets(&self.config.column_width_presets);
             }
         }
 

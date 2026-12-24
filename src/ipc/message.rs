@@ -133,6 +133,8 @@ pub enum SocketMessage {
     ExpandColumn,
     /// Shrink the focused column width.
     ShrinkColumn,
+    /// Cycle the focused column width across configured presets.
+    CycleColumnWidth,
     /// Set focused column width to an explicit pixel value.
     ///
     /// The width is free-form (not snapped to the expand/shrink slot ladder)
@@ -312,6 +314,7 @@ impl SocketMessage {
                 | Self::ScrollRight
                 | Self::ExpandColumn
                 | Self::ShrinkColumn
+                | Self::CycleColumnWidth
                 | Self::SetColumnWidth { .. }
                 | Self::Center
                 | Self::SetWindow { .. }

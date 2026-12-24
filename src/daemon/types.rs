@@ -211,6 +211,10 @@ pub struct FlowWM {
     /// focus — closing the gap when `EVENT_SYSTEM_FOREGROUND` is dropped under
     /// rapid window churn. (`docs/src/dev-guide/event-pipelines.md`)
     pub(super) last_foreground_sync: std::time::Instant,
+
+    /// Boundary detent state `(window, dir: +1 expand / -1 shrink, ticks, last_tick)`
+    /// preventing accidental maximize/minimize on a single scroll-wheel overshoot.
+    pub(super) resize_detent: Option<(crate::common::WindowId, i8, u8, std::time::Instant)>,
 }
 
 impl FlowWM {

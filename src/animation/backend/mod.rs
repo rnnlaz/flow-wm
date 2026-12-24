@@ -52,6 +52,16 @@ pub trait WindowBackend: Send + 'static {
     /// window's existing Z-order.
     fn apply_batch(&self, updates: &[(WindowRef, Rect)]) -> Result<()>;
 
+    /// Apply a frame batch with per-window resize info.
+    ///
+    /// Each entry is `(window, rect, resized)` where `resized` indicates whether
+    /// that window's width or height changed on this frame. Unchanged-size
+    /// frames can use `SWP_NOSIZE | SWP_ASYNCWINDOWPOS` for smooth translations.
+    fn apply_batch_frame(&self, updates: &[(WindowRef, Rect, bool)]) -> Result<()> {
+        let plain: Vec<(WindowRef, Rect)> = updates.iter().map(|&(w, r, _)| (w, r)).collect();
+        self.apply_batch(&plain)
+    }
+
     /// Block until the Desktop Window Manager (DWM) completes its current
     /// composition cycle.
     ///

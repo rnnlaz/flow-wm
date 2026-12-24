@@ -174,6 +174,7 @@ pub fn ease_size(
     let curve = match style {
         crate::animation::config::SizeAnimation::Linear => EasingStyle::Linear,
         crate::animation::config::SizeAnimation::EaseInOut => EasingStyle::EaseInOutCubic,
+        crate::animation::config::SizeAnimation::Snap => return 1.0,
         crate::animation::config::SizeAnimation::DisabledIfUnchanged => {
             if from_size_matches {
                 // Size is unchanged; linear passthrough — the from/to values

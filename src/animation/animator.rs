@@ -45,6 +45,8 @@ struct ActiveBatch {
     /// Frozen at start time so mid-animation `update_config` calls cannot
     /// alter the easing curve of an in-flight animation.
     config: AnimatorConfig,
+    /// Last applied `(w, h)` per tween index so unchanged frames pass `SWP_NOSIZE`.
+    applied_sizes: Vec<(i32, i32)>,
 }
 
 /// An animation request waiting in the queue (used by [`InterruptPolicy::QueueAfterCurrent`]).
@@ -147,9 +149,13 @@ impl WindowAnimator {
             targets,
             config: self.config.clone(),
         };
-        self.cmd_tx
-            .send(cmd)
-            .map_err(|_| AnimationError::WorkerDead)?;
+        // Mark animating before sending so callers polling `is_animating()`
+        // immediately after `animate()` never observe a transient false gap.
+        self.animating.store(true, Ordering::Release);
+        if self.cmd_tx.send(cmd).is_err() {
+            self.animating.store(false, Ordering::Release);
+            return Err(AnimationError::WorkerDead);
+        }
         Ok(AnimationHandle(id))
     }
 
@@ -234,24 +240,27 @@ fn run_worker(
         }
 
         // Tick the active animation, if there is one.
-        if let Some(active) = &state.active {
+        if let Some(active) = state.active.as_mut() {
             let t = active.batch.progress();
 
-            // Gather interpolated positions for this frame.
-            let updates: Vec<(WindowRef, Rect)> = active
+            let updates: Vec<(WindowRef, Rect, bool)> = active
                 .batch
                 .tweens
                 .iter()
-                .map(|tween| {
-                    // Use the config frozen at batch-start time, not the current
-                    // state.config, so mid-animation update_config() has no effect.
+                .enumerate()
+                .map(|(idx, tween)| {
                     let r = AnimationBatch::interpolated_rect(tween, &active.config, t);
-                    (tween.window_ref, r)
+                    let (prev_w, prev_h) = active.applied_sizes[idx];
+                    let resized = r.w != prev_w || r.h != prev_h;
+                    if resized {
+                        active.applied_sizes[idx] = (r.w, r.h);
+                    }
+                    (tween.window_ref, r, resized)
                 })
                 .collect();
 
             // Apply the batch — best-effort; backend errors are non-fatal here.
-            if let Err(e) = backend.apply_batch(&updates) {
+            if let Err(e) = backend.apply_batch_frame(&updates) {
                 log::warn!("apply_batch error at t={t:.3}: {e}");
             }
 
@@ -408,13 +417,21 @@ fn start_batch(
     // continuous drag-preview (resubmitting an unchanged layout), so trace.
     if tweens.is_empty() {
         log::trace!("start_batch: all tweens are no-ops, skipping animation");
+        if state.active.is_none() {
+            animating.store(false, Ordering::Release);
+        }
         return;
     }
 
+    let applied_sizes: Vec<(i32, i32)> = tweens
+        .iter()
+        .map(|tw| (tw.from_rect.w, tw.from_rect.h))
+        .collect();
     let batch = AnimationBatch::new(tweens, pending.config.duration);
     state.active = Some(ActiveBatch {
         batch,
         config: pending.config.clone(),
+        applied_sizes,
     });
     state.config = pending.config;
     animating.store(true, Ordering::Release);

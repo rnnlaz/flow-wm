@@ -117,6 +117,7 @@ impl FlowWM {
             layout_config.padding,
             app_config.columns_per_screen,
         );
+        scrolling.set_center_focused_column(app_config.focus.center_focused_column);
 
         // 6. Batch-initialize layout from existing tiling windows.
         //    Sort by x-coordinate so column assignment is deterministic and
@@ -241,7 +242,7 @@ impl FlowWM {
         // passing `monitor` and `layout_config.padding` by value into each
         // ScrollingSpace::new call is cheap and idiomatic.
         for id in 2..=WORKSPACE_COUNT {
-            let empty_scrolling = ScrollingSpace::new(
+            let mut empty_scrolling = ScrollingSpace::new(
                 monitor,
                 layout_config.column_width,
                 layout_config.min_column_width_px,
@@ -250,6 +251,7 @@ impl FlowWM {
                 layout_config.padding,
                 app_config.columns_per_screen,
             );
+            empty_scrolling.set_center_focused_column(app_config.focus.center_focused_column);
             workspaces.push(Workspace::new(WorkspaceId(id), empty_scrolling));
         }
 

@@ -456,6 +456,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: crate::common::CenterFocusedColumn::Never,
         }
     }
 

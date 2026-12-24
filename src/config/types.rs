@@ -42,6 +42,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::common::CenterFocusedColumn;
+
 use super::color::Color;
 
 /// Top-level application configuration structure.
@@ -782,12 +784,18 @@ pub struct FocusConfig {
     /// that no-ops when the tracked focus already matches reality. Tunable at
     /// runtime via config hot-reload.
     pub foreground_sync_interval_ms: u64,
+
+    /// Viewport centering behavior when focusing or revealing a column.
+    ///
+    /// Options: `"never"` (default), `"on-overflow"` (niri smart centering), `"always"`.
+    pub center_focused_column: CenterFocusedColumn,
 }
 
 impl Default for FocusConfig {
     fn default() -> Self {
         Self {
             foreground_sync_interval_ms: 250,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 }
@@ -1118,6 +1126,7 @@ strategy = "original_slot"
             },
             focus: FocusConfig {
                 foreground_sync_interval_ms: 400,
+                center_focused_column: CenterFocusedColumn::OnOverflow,
             },
             drag: DragConfig {
                 edge_scroll_width: 25,

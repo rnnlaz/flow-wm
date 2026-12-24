@@ -15,4 +15,4 @@ pub mod error;
 pub mod types;
 
 pub use error::{FlowError, FlowResult};
-pub use types::{Direction, InvisibleBounds, Point, Rect, Size, WindowId};
+pub use types::{CenterFocusedColumn, Direction, InvisibleBounds, Point, Rect, Size, WindowId};

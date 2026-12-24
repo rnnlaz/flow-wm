@@ -33,7 +33,7 @@
 //! See the developer guide's *Mutation Pipeline* chapter
 //! (`docs/src/dev-guide/layout/pipeline.md`) for the full flow with a worked example.
 
-use crate::common::{Direction, WindowId};
+use crate::common::{CenterFocusedColumn, Direction, WindowId};
 use crate::layout::mutations::{self, MutationConfig};
 use crate::layout::projection;
 use crate::layout::types::{ActualLayout, AppliedLayout, MonitorInfo, Padding, VirtualLayout};
@@ -131,6 +131,7 @@ fn build_mutation_config(
         abs_max_width,
         padding,
         columns_per_screen,
+        center_focused_column: CenterFocusedColumn::Never,
     }
 }
 
@@ -204,6 +205,7 @@ impl ScrollingSpace {
         padding: Padding,
         columns_per_screen: u32,
     ) -> ActualLayout {
+        let center_focused_column = self.config.center_focused_column;
         self.config = build_mutation_config(
             &self.monitor,
             column_width,
@@ -213,9 +215,15 @@ impl ScrollingSpace {
             padding,
             columns_per_screen,
         );
+        self.config.center_focused_column = center_focused_column;
         self.actual =
             projection::project(&self.virtual_layout, &self.monitor, &self.config.padding);
         self.actual.clone()
+    }
+
+    /// Update the viewport centering policy for focus and insertion mutations.
+    pub fn set_center_focused_column(&mut self, mode: CenterFocusedColumn) {
+        self.config.center_focused_column = mode;
     }
 
     /// Get a reference to the current virtual layout.

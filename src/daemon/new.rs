@@ -124,10 +124,17 @@ impl FlowWM {
         //    Sort by x-coordinate so column assignment is deterministic and
         //    windows travel the shortest distance to their tiling positions.
         //    Collect each window's pre-flow width for width-aware init.
-        let (tiling_ids, widths): (Vec<WindowId>, Vec<u32>) = registry
+        let (tiling_ids, mut widths): (Vec<WindowId>, Vec<u32>) = registry
             .tiling_window_ids_with_widths_sorted_by_x()
             .into_iter()
             .unzip();
+        for (id, width) in tiling_ids.iter().zip(widths.iter_mut()) {
+            if let Some(win) = registry.get_window(windows::Win32::Foundation::HWND(id.0 as *mut _))
+                && let Some(saved_w) = history.width_for(&win.exe, Some(&win.class))
+            {
+                *width = saved_w;
+            }
+        }
         log::debug!(
             "init: {} tiling windows (sorted by x), widths: {:?}",
             tiling_ids.len(),
@@ -154,7 +161,22 @@ impl FlowWM {
                 tiling_ids.iter().position(|&id| id == wid)
             });
             log::debug!("init: focus_col = {focus_col:?} (foreground window lookup)");
-            let diff = scrolling.initialize_windows(tiling_ids, focus_col, Some(&widths));
+            let mut diff =
+                scrolling.initialize_windows(tiling_ids.clone(), focus_col, Some(&widths));
+            // Restore exact persisted widths (without coarse ladder quantization)
+            // for any window that has a learned width in history-flow-rules.toml.
+            let (min_w, max_w) = scrolling.column_width_bounds();
+            for id in &tiling_ids {
+                if let Some(win) =
+                    registry.get_window(windows::Win32::Foundation::HWND(id.0 as *mut _))
+                    && let Some(saved_w) = history.width_for(&win.exe, Some(&win.class))
+                {
+                    let clamped = (saved_w as i32).clamp(min_w, max_w);
+                    if let Some(updated) = scrolling.set_column_width(*id, clamped) {
+                        diff = updated;
+                    }
+                }
+            }
             for entry in &diff.actual_layout.entries {
                 log::trace!(
                     "init target: {:?} rect ({},{},{},{})",

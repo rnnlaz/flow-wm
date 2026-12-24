@@ -872,6 +872,9 @@ impl FlowWM {
         let target_vl = ensure_column_visible(&target_vl, drag.col, &config);
         let applied = self.active_scrolling_mut().commit_layout(target_vl);
         self.animate_layout(&applied);
+        if drag.grip_h != ResizeEdge::None {
+            self.remember_window_width(WindowId(drag.dragged_hwnd));
+        }
 
         self.refresh_border_for(drag.dragged_hwnd);
 

@@ -86,7 +86,12 @@ impl FlowWM {
         // Tiling: handle_created returns Some only for a freshly-registered
         // tiling window.
         if let Some(window_id) = self.registry.handle_created(hwnd) {
-            let applied = self.active_scrolling_mut().insert_window(window_id);
+            let applied = match self.remembered_width_for(window_id) {
+                Some(w) => self
+                    .active_scrolling_mut()
+                    .insert_window_with_exact_width(window_id, w),
+                None => self.active_scrolling_mut().insert_window(window_id),
+            };
             self.animate_layout(&applied);
             self.reconcile_new_window_focus(hwnd);
             return true;
@@ -300,7 +305,13 @@ impl FlowWM {
 
         // After restore, check if the window is now tiling-active.
         if self.registry.is_tiling(hwnd) {
-            let applied = self.active_scrolling_mut().add_window(WindowId(hwnd));
+            let id = WindowId(hwnd);
+            let applied = match self.remembered_width_for(id) {
+                Some(w) => self
+                    .active_scrolling_mut()
+                    .add_window_with_exact_width(id, w),
+                None => self.active_scrolling_mut().add_window(id),
+            };
             self.animate_layout(&applied);
         }
         // Border overlay: registry now records Active ⇒ refresh re-attaches.
@@ -382,7 +393,13 @@ impl FlowWM {
         // Re-show path: a tracked window returning from hidden (Hidden → Active).
         let change = self.registry.reconcile_visibility(hwnd);
         if change == VisibilityChange::Shown && self.registry.is_tiling_active(hwnd) {
-            let applied = self.active_scrolling_mut().add_window(WindowId(hwnd));
+            let id = WindowId(hwnd);
+            let applied = match self.remembered_width_for(id) {
+                Some(w) => self
+                    .active_scrolling_mut()
+                    .add_window_with_exact_width(id, w),
+                None => self.active_scrolling_mut().add_window(id),
+            };
             self.animate_layout(&applied);
         }
         // Border overlay: registry now records Active ⇒ refresh re-attaches.

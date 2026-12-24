@@ -42,6 +42,10 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
     GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
@@ -464,88 +468,45 @@ pub fn get_shell_window() -> Option<isize> {
     }
 }
 
+/// Unassigned virtual-key code used as a menu-mask key so releasing a
+/// synthetic Alt keypress never activates the target window's menu bar.
+const MENU_MASK_VK: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
+
+fn send_key_event(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
+    let input = [INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }];
+    let _ = unsafe { SendInput(&input, size_of::<INPUT>() as i32) };
+}
+
 /// Forcefully set a window as the foreground (active) window.
 ///
-/// Windows restricts `SetForegroundWindow` to the process that currently owns
-/// the foreground. This function bypasses that restriction using the
-/// `AttachThreadInput` trick: it temporarily attaches the calling thread's
-/// input queue to the current foreground window's thread, which grants
-/// foreground permission, then calls `SetForegroundWindow`, then detaches.
-///
-/// # Design Decision: AttachThreadInput Workaround
-///
-/// Windows enforces "foreground locking" — only the process that currently
-/// owns the foreground window can set a new foreground window. This prevents
-/// background processes from stealing focus unexpectedly. However, window
-/// managers legitimately need to change focus across process boundaries.
-///
-/// The workaround, used by [komorebi](https://github.com/LGUG2Z/komorebi),
-/// AutoHotkey, and many other window managers, is:
-///
-/// 1. Get the current foreground window and its thread ID
-/// 2. Get our calling thread's ID
-/// 3. Attach our thread to the foreground thread with `AttachThreadInput(TRUE)`
-///    — this merges our input queues, making our thread part of the foreground's
-///    "input desktop"
-/// 4. Call `SetForegroundWindow(target_hwnd)` — this now succeeds because we're
-///    attached to the foreground thread
-/// 5. Call `BringWindowToTop(target_hwnd)` — ensures the window is at the top
-///    of the Z-order
-/// 6. Detach with `AttachThreadInput(FALSE)` — **always** do this, even on error
-///
-/// # When the Foreground Window is Null
-///
-/// If `GetForegroundWindow()` returns null (no foreground window exists), we skip
-/// the `AttachThreadInput` step and call `SetForegroundWindow` directly. This
-/// may succeed if there's no active foreground lock (e.g., during initial
-/// daemon startup).
-///
-/// # Safety Guarantees
-///
-/// - All Win32 calls are wrapped in minimal-scope `unsafe` blocks
-/// - `AttachThreadInput(FALSE)` is always called in a cleanup step, even if
-///   `SetForegroundWindow` fails (defensive against resource leaks)
-/// - No `.unwrap()` / `.expect()` — all errors are handled gracefully
-///
-/// # Arguments
-///
-/// * `hwnd_val` - The window handle (as `isize`, matching the project convention).
-///
-/// # Returns
-///
-/// `true` if `SetForegroundWindow` succeeded, `false` otherwise.
-///
-/// # Example
-///
-/// ```no_run
-/// use flow_wm::registry::win32::set_foreground_window;
-/// // Assume we have a window handle from registry
-/// let success = set_foreground_window(0x12345678);
-/// if success {
-///     println!("Window is now foreground");
-/// }
-/// ```
+/// Short-circuits if the target is already foreground. Otherwise attaches our
+/// thread input to both the foreground and target threads and synthesizes an
+/// extended Alt keypress (masked by an unassigned key on release) so
+/// `SetForegroundWindow` succeeds even under a strict Windows foreground lock.
 #[must_use]
 pub fn set_foreground_window(hwnd_val: isize) -> bool {
     let target_hwnd = HWND(hwnd_val as *mut _);
-
-    // Get the current foreground window.
     let foreground_hwnd = unsafe { GetForegroundWindow() };
 
-    // No foreground window means no foreground lock to defeat — try the
-    // direct call. Benign (happens at startup or with no app focused),
-    // so no log here.
-    if foreground_hwnd.0.is_null() {
-        let result = unsafe { SetForegroundWindow(target_hwnd) };
-        return result.as_bool();
+    if foreground_hwnd == target_hwnd {
+        return true;
     }
 
-    // GetWindowThreadProcessId's RETURN value is the THREAD ID of the
-    // foreground window's GUI thread; the out-parameter receives the PID.
-    // AttachThreadInput takes thread IDs in BOTH arguments — passing the
-    // PID as `idAttachTo` fails with ERROR_INVALID_THREAD_ID, which
-    // silently defeated the attach and left SetForegroundWindow at the
-    // mercy of the foreground lock (the previous bug).
+    if foreground_hwnd.0.is_null() {
+        return unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
+    }
+
     let mut foreground_pid: u32 = 0;
     let foreground_thread_id =
         unsafe { GetWindowThreadProcessId(foreground_hwnd, Some(&mut foreground_pid)) };
@@ -555,28 +516,38 @@ pub fn set_foreground_window(hwnd_val: isize) -> bool {
             foreground_hwnd,
             unsafe { GetLastError() }.0
         );
-        let result = unsafe { SetForegroundWindow(target_hwnd) };
-        return result.as_bool();
+        return unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
     }
 
     let our_thread_id = unsafe { GetCurrentThreadId() };
+    let target_thread_id = unsafe { GetWindowThreadProcessId(target_hwnd, None) };
 
-    // Attach our input queue to the foreground thread's so that
-    // SetForegroundWindow is permitted under the foreground lock. Without
-    // this attach the call only succeeds when AllowSetForegroundWindow
-    // granted the daemon one-shot permission (the CLI requests it before
-    // every IPC dispatch — see src/bin/flow.rs).
-    let attach_ok =
-        unsafe { AttachThreadInput(our_thread_id, foreground_thread_id, true) }.as_bool();
-    if !attach_ok {
+    let attach_fg = foreground_thread_id != our_thread_id
+        && unsafe { AttachThreadInput(our_thread_id, foreground_thread_id, true) }.as_bool();
+    if foreground_thread_id != our_thread_id && !attach_fg {
         log::warn!(
             "set_foreground_window: AttachThreadInput(true) failed for our_thread={our_thread_id} fg_thread={foreground_thread_id} fg_pid={foreground_pid} (Win32 error {:#x})",
             unsafe { GetLastError() }.0
         );
     }
 
-    // Compute success first, then detach in all paths.
-    let success = unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
+    let should_attach_target = target_thread_id != 0
+        && target_thread_id != our_thread_id
+        && target_thread_id != foreground_thread_id;
+    let attach_target = should_attach_target
+        && unsafe { AttachThreadInput(our_thread_id, target_thread_id, true) }.as_bool();
+
+    send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY);
+    let mut success = unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
+    let _ = unsafe { BringWindowToTop(target_hwnd) };
+    send_key_event(MENU_MASK_VK, KEYBD_EVENT_FLAGS::default());
+    send_key_event(MENU_MASK_VK, KEYEVENTF_KEYUP);
+    send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+
+    if !success && unsafe { GetForegroundWindow() } == target_hwnd {
+        success = true;
+    }
+
     if !success {
         log::warn!(
             "set_foreground_window: SetForegroundWindow failed for hwnd {hwnd_val} (Win32 error {:#x})",
@@ -584,15 +555,11 @@ pub fn set_foreground_window(hwnd_val: isize) -> bool {
         );
     }
 
-    // Bring the window to the top of the Z-order. Failure here is
-    // non-fatal — the window still receives focus if SetForegroundWindow
-    // succeeded, so we don't log.
-    let _ = unsafe { BringWindowToTop(target_hwnd) };
+    if attach_target {
+        let _ = unsafe { AttachThreadInput(our_thread_id, target_thread_id, false) };
+    }
 
-    // Always detach when we attached, even if SetForegroundWindow failed.
-    // Detach failure would leak the attach — rare enough that a warn log
-    // is sufficient.
-    if attach_ok {
+    if attach_fg {
         let detach_ok =
             unsafe { AttachThreadInput(our_thread_id, foreground_thread_id, false) }.as_bool();
         if !detach_ok {

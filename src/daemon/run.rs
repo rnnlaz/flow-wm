@@ -308,6 +308,7 @@ impl FlowWM {
                     // Read next IPC message (blocking — but client is active).
                     match self.server.read_message() {
                         Ok(msg) => {
+                            self.reconcile_foreground();
                             let response = self.dispatch(&msg);
                             let is_stop = self.shutting_down;
 

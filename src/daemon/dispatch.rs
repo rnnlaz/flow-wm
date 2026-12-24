@@ -1422,6 +1422,9 @@ impl FlowWM {
                     layout_config.padding,
                     columns_per_screen,
                 );
+                workspace
+                    .scrolling
+                    .set_center_focused_column(self.config.focus.center_focused_column);
             }
         }
 

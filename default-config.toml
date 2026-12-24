@@ -113,6 +113,7 @@ floating_color = "#AA00FF"
 #   The common (in-sync) pass is a single microsecond-scale read that no-ops.
 [focus]
 foreground_sync_interval_ms = 250
+center_focused_column = "never"
 
 # Tile-drag configuration.
 #

@@ -36,7 +36,7 @@
 //! (`docs/src/dev-guide/layout/mutations.md`) for the full mutation table and the
 //! slot-ladder width math.
 
-use crate::common::{Direction, WindowId};
+use crate::common::{CenterFocusedColumn, Direction, WindowId};
 use crate::layout::projection::{canvas_width, column_step_width};
 use crate::layout::types::{Column, Padding, Row, VirtualLayout};
 
@@ -116,6 +116,8 @@ pub struct MutationConfig {
     /// uses `projection::canvas_width` rather than this field; see
     /// (`docs/src/dev-guide/layout/mutations.md`).
     pub columns_per_screen: u32,
+    /// Viewport centering policy when focusing or revealing a column.
+    pub center_focused_column: CenterFocusedColumn,
 }
 
 impl MutationConfig {
@@ -504,7 +506,57 @@ pub(crate) fn ensure_column_visible(
     col_idx: usize,
     config: &MutationConfig,
 ) -> VirtualLayout {
+    if col_idx >= layout.columns.len() {
+        return layout.clone();
+    }
+
     let gap = config.padding.window_gap;
+
+    match config.center_focused_column {
+        CenterFocusedColumn::Always => {
+            return VirtualLayout {
+                viewport_offset: center_viewport_on_focused(layout, col_idx, config),
+                ..layout.clone()
+            };
+        }
+        CenterFocusedColumn::OnOverflow => {
+            let cw = canvas_width(layout, gap);
+            if cw <= config.monitor_width {
+                return VirtualLayout {
+                    viewport_offset: center_viewport_canvas(layout, config),
+                    ..layout.clone()
+                };
+            }
+            let max_offset = cw - config.monitor_width;
+            let clamped_vp = layout.viewport_offset.clamp(0, max_offset);
+            let mut canvas_x: i32 = gap;
+            for (i, col) in layout.columns.iter().enumerate() {
+                let col_px = col.width_px;
+                if i == col_idx {
+                    let col_left = canvas_x;
+                    let col_right = canvas_x + col_px;
+                    let vp_left = clamped_vp;
+                    let vp_right = vp_left + config.monitor_width;
+                    let ideal_vp = if col_left < vp_left || col_right > vp_right {
+                        center_viewport_on_focused(layout, col_idx, config).clamp(0, max_offset)
+                    } else {
+                        clamped_vp
+                    };
+                    if ideal_vp != layout.viewport_offset {
+                        return VirtualLayout {
+                            viewport_offset: ideal_vp,
+                            ..layout.clone()
+                        };
+                    }
+                    return layout.clone();
+                }
+                canvas_x += col_px + gap;
+            }
+            return layout.clone();
+        }
+        CenterFocusedColumn::Never => {}
+    }
+
     let mut canvas_x: i32 = gap;
     for (i, col) in layout.columns.iter().enumerate() {
         let col_px = col.width_px;
@@ -515,9 +567,6 @@ pub(crate) fn ensure_column_visible(
             let vp_right = vp_left + config.monitor_width;
 
             if col_left < vp_left {
-                // Column is off-screen left — scroll left by the minimum amount
-                // that reveals it with a `gap` margin on the left. Free-form
-                // offset (no column_shift grid snapping — see Ripple #1).
                 let ideal_vp = (col_left - gap).max(0);
                 return VirtualLayout {
                     viewport_offset: ideal_vp,
@@ -525,16 +574,12 @@ pub(crate) fn ensure_column_visible(
                 };
             }
             if col_right > vp_right {
-                // Column is off-screen right — scroll right by the minimum amount
-                // that reveals it with a `gap` margin on the right. Free-form
-                // offset (no column_shift grid snapping — see Ripple #1).
                 let ideal_vp = (col_right + gap - config.monitor_width).max(0);
                 return VirtualLayout {
                     viewport_offset: ideal_vp,
                     ..layout.clone()
                 };
             }
-            // Already visible
             return layout.clone();
         }
         canvas_x += col_px + gap;
@@ -1515,6 +1560,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 
@@ -1877,6 +1923,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         };
         let layout = VirtualLayout::with_columns(
             vec![
@@ -1911,6 +1958,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         };
         let layout = VirtualLayout::with_columns(
             vec![
@@ -2112,6 +2160,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         };
         let layout = VirtualLayout::with_columns(
             vec![
@@ -2308,6 +2357,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         };
         let layout = VirtualLayout::with_columns(
             vec![
@@ -3132,6 +3182,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 
@@ -3211,6 +3262,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 2,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 
@@ -3320,6 +3372,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 2,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 
@@ -3370,6 +3423,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 3,
+            center_focused_column: CenterFocusedColumn::Never,
         }
     }
 
@@ -3531,6 +3585,7 @@ mod tests {
                 down: 0,
             },
             columns_per_screen: 4,
+            center_focused_column: CenterFocusedColumn::Never,
         };
         assert_eq!(
             config.column_shift(),

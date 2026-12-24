@@ -46,6 +46,36 @@ pub struct Size {
     pub h: i32,
 }
 
+/// Viewport centering policy when focusing or inserting a column.
+///
+/// Mirrors niri's `center-focused-column` modes:
+/// - `Never`: minimal scroll to reveal off-screen columns (default).
+/// - `OnOverflow`: center the canvas when all columns fit, and center the
+///   focused column whenever it overflows the current viewport.
+/// - `Always`: always center the focused column at the monitor midpoint.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum CenterFocusedColumn {
+    /// Minimal scroll to bring off-screen columns into view.
+    #[default]
+    Never,
+    /// Center the canvas when everything fits; center the focused column when it overflows.
+    OnOverflow,
+    /// Always center the focused column at the monitor midpoint.
+    Always,
+}
+
 /// 2D point with integer pixel coordinates.
 ///
 /// Used for absolute screen positions (e.g., viewport offset calculations).

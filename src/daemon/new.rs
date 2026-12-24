@@ -118,6 +118,7 @@ impl FlowWM {
             app_config.columns_per_screen,
         );
         scrolling.set_center_focused_column(app_config.focus.center_focused_column);
+        scrolling.set_column_width_presets(&app_config.column_width_presets);
 
         // 6. Batch-initialize layout from existing tiling windows.
         //    Sort by x-coordinate so column assignment is deterministic and
@@ -252,6 +253,7 @@ impl FlowWM {
                 app_config.columns_per_screen,
             );
             empty_scrolling.set_center_focused_column(app_config.focus.center_focused_column);
+            empty_scrolling.set_column_width_presets(&app_config.column_width_presets);
             workspaces.push(Workspace::new(WorkspaceId(id), empty_scrolling));
         }
 
@@ -277,6 +279,7 @@ impl FlowWM {
             float_resume_deadline: None,
             drag_state: None,
             last_foreground_sync: std::time::Instant::now(),
+            resize_detent: None,
         };
         // Adopt pre-existing float-classified windows (found during the init
         // scan) into workspace 1's FloatingSpace, at their current on-screen
@@ -379,6 +382,7 @@ impl FlowWM {
             float_resume_deadline: None,
             drag_state: None,
             last_foreground_sync: std::time::Instant::now(),
+            resize_detent: None,
         }
     }
 }

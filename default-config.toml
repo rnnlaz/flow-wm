@@ -24,6 +24,10 @@
 #   column_width = 1280       # (optional) fixed pixel width, ignores columns_per_screen
 columns_per_screen = 4
 
+# Optional column width preset ratios in (0.0, 1.0), e.g. [0.33, 0.5, 0.67, 0.8].
+# Empty uses the default slot ladder.
+column_width_presets = []
+
 # Minimum column width in pixels. Columns cannot be resized below this.
 min_column_width_px = 640
 

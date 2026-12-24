@@ -16,6 +16,10 @@ pub struct BorderStyle {
     /// Corner rounding preference (v1: always default; reserved for future
     /// DWM corner APIs).
     pub corner_preference: CornerPreference,
+    /// Overlay opacity (`0` = transparent, `255` = opaque).
+    pub alpha: u8,
+    /// When `true`, render a soft inward glow instead of a solid ring.
+    pub glow: bool,
 }
 
 impl BorderStyle {
@@ -26,6 +30,8 @@ impl BorderStyle {
             color,
             width_px,
             corner_preference,
+            alpha: 255,
+            glow: false,
         }
     }
 }

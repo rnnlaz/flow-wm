@@ -209,6 +209,9 @@ impl FlowWM {
             // a due deadline now rather than re-scheduling a 1 ms re-wake.
             self.maybe_fire_edge_scroll();
 
+            // Advance any active focus border reveal or fade-in animation.
+            self.tick_focus_border();
+
             // Reconcile internal focus against GetForegroundWindow(). This runs
             // on every wake, but no-ops in ~1 µs when tracked focus already
             // matches reality. The `foreground_sync_interval_ms` timeout folded
@@ -304,6 +307,7 @@ impl FlowWM {
                     self.process_hook_events();
                     self.maybe_resume_float_tracking();
                     self.maybe_fire_edge_scroll();
+                    self.tick_focus_border();
 
                     // Read next IPC message (blocking — but client is active).
                     match self.server.read_message() {
@@ -399,6 +403,7 @@ impl FlowWM {
             self.float_resume_deadline,
             next_foreground_sync,
             edge_scroll_deadline,
+            self.focus_border_deadline(),
             std::time::Instant::now(),
         )
     }
@@ -512,6 +517,11 @@ impl FlowWM {
                 HookEvent::MoveSizeEnd { hwnd } => {
                     self.on_drag_end(hwnd);
                 }
+                HookEvent::Cloaked { hwnd } | HookEvent::Uncloaked { hwnd } => {
+                    if self.registry.is_tracked(hwnd) {
+                        self.sync_focus_border();
+                    }
+                }
             }
         }
     }
@@ -543,6 +553,7 @@ fn compute_wait_timeout_inner(
     float_resume_deadline: Option<std::time::Instant>,
     next_foreground_sync: Option<std::time::Instant>,
     edge_scroll_deadline: Option<std::time::Instant>,
+    border_fade_deadline: Option<std::time::Instant>,
     now: std::time::Instant,
 ) -> u32 {
     let mut best: Option<u32> = None;
@@ -556,6 +567,7 @@ fn compute_wait_timeout_inner(
         .into_iter()
         .chain(next_foreground_sync)
         .chain(edge_scroll_deadline)
+        .chain(border_fade_deadline)
     {
         let remaining = deadline.saturating_duration_since(now);
         let ms = remaining.as_millis().min(u32::MAX as u128) as u32;
@@ -574,7 +586,7 @@ mod tests {
     fn wait_timeout_infinite_when_idle() {
         let now = Instant::now();
         assert_eq!(
-            compute_wait_timeout_inner(false, None, None, None, now),
+            compute_wait_timeout_inner(false, None, None, None, None, now),
             u32::MAX
         );
     }
@@ -583,7 +595,7 @@ mod tests {
     fn wait_timeout_pending_creations_uses_retry_cadence() {
         let now = Instant::now();
         assert_eq!(
-            compute_wait_timeout_inner(true, None, None, None, now),
+            compute_wait_timeout_inner(true, None, None, None, None, now),
             PENDING_RETRY_TIMEOUT_MS,
         );
     }
@@ -593,7 +605,7 @@ mod tests {
         let now = Instant::now();
         let deadline = now + Duration::from_millis(500);
         assert_eq!(
-            compute_wait_timeout_inner(false, Some(deadline), None, None, now),
+            compute_wait_timeout_inner(false, Some(deadline), None, None, None, now),
             500
         );
     }
@@ -604,7 +616,7 @@ mod tests {
         // Pending = 100 ms cadence; deadline in 50 ms → 50 wins.
         let deadline = now + Duration::from_millis(50);
         assert_eq!(
-            compute_wait_timeout_inner(true, Some(deadline), None, None, now),
+            compute_wait_timeout_inner(true, Some(deadline), None, None, None, now),
             50
         );
     }
@@ -615,7 +627,7 @@ mod tests {
         // Pending = 100 ms; deadline in 5 s → 100 wins.
         let deadline = now + Duration::from_secs(5);
         assert_eq!(
-            compute_wait_timeout_inner(true, Some(deadline), None, None, now),
+            compute_wait_timeout_inner(true, Some(deadline), None, None, None, now),
             PENDING_RETRY_TIMEOUT_MS,
         );
     }
@@ -627,7 +639,7 @@ mod tests {
         // loop re-wakes and runs the resume handler instead of busy-spinning.
         let deadline = now - Duration::from_millis(10);
         assert_eq!(
-            compute_wait_timeout_inner(false, Some(deadline), None, None, now),
+            compute_wait_timeout_inner(false, Some(deadline), None, None, None, now),
             1
         );
     }
@@ -638,7 +650,7 @@ mod tests {
         // Sync deadline in 250 ms (the default interval) → 250.
         let deadline = now + Duration::from_millis(250);
         assert_eq!(
-            compute_wait_timeout_inner(false, None, Some(deadline), None, now),
+            compute_wait_timeout_inner(false, None, Some(deadline), None, None, now),
             250
         );
     }
@@ -651,7 +663,14 @@ mod tests {
         let float_deadline = now + Duration::from_secs(5);
         let sync_deadline = now + Duration::from_millis(80);
         assert_eq!(
-            compute_wait_timeout_inner(false, Some(float_deadline), Some(sync_deadline), None, now),
+            compute_wait_timeout_inner(
+                false,
+                Some(float_deadline),
+                Some(sync_deadline),
+                None,
+                None,
+                now,
+            ),
             80
         );
     }
@@ -662,7 +681,7 @@ mod tests {
         // Armed auto-repeat timer in 120 ms → 120.
         let deadline = now + Duration::from_millis(120);
         assert_eq!(
-            compute_wait_timeout_inner(false, None, None, Some(deadline), now),
+            compute_wait_timeout_inner(false, None, None, Some(deadline), None, now),
             120
         );
     }
@@ -675,7 +694,14 @@ mod tests {
         let float_deadline = now + Duration::from_secs(5);
         let edge_deadline = now + Duration::from_millis(60);
         assert_eq!(
-            compute_wait_timeout_inner(false, Some(float_deadline), None, Some(edge_deadline), now),
+            compute_wait_timeout_inner(
+                false,
+                Some(float_deadline),
+                None,
+                Some(edge_deadline),
+                None,
+                now,
+            ),
             60
         );
     }
@@ -686,8 +712,26 @@ mod tests {
         // Already past → floor to 1 so the loop re-wakes and fires the repeat.
         let deadline = now - Duration::from_millis(5);
         assert_eq!(
-            compute_wait_timeout_inner(false, None, None, Some(deadline), now),
+            compute_wait_timeout_inner(false, None, None, Some(deadline), None, now),
             1
+        );
+    }
+
+    #[test]
+    fn wait_timeout_border_fade_deadline_wins_when_soonest() {
+        let now = Instant::now();
+        let sync_deadline = now + Duration::from_millis(250);
+        let fade_deadline = now + Duration::from_millis(8);
+        assert_eq!(
+            compute_wait_timeout_inner(
+                false,
+                None,
+                Some(sync_deadline),
+                None,
+                Some(fade_deadline),
+                now,
+            ),
+            8
         );
     }
 }

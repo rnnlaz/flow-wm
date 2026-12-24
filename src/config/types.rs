@@ -699,6 +699,14 @@ pub struct BorderConfig {
     /// Master switch. When `false`, no overlay windows are created and any
     /// existing overlays are detached.
     pub enabled: bool,
+    /// When `true`, render a border overlay only on the currently focused
+    /// active tiled window (no border on unfocused tiles or floating windows).
+    pub focused_tiled_only: bool,
+    /// When `true`, render a soft inward glow along the window perimeter
+    /// instead of a hard ring.
+    pub glow: bool,
+    /// Border overlay opacity (`0` = fully transparent, `255` = fully opaque).
+    pub alpha: u8,
     /// Border ring thickness in pixels, applied uniformly on all four sides.
     ///
     /// The ring is drawn in the outer `thickness` px of each window's layout
@@ -728,6 +736,9 @@ impl Default for BorderConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            focused_tiled_only: false,
+            glow: false,
+            alpha: 255,
             thickness: 3,
             overlap: 1,
             focused_color: Color::rgb(0x00, 0xAA, 0xFF),
@@ -1106,6 +1117,9 @@ strategy = "original_slot"
             },
             borders: BorderConfig {
                 enabled: false,
+                focused_tiled_only: true,
+                glow: true,
+                alpha: 120,
                 thickness: 7,
                 overlap: 2,
                 focused_color: Color::rgb(0x10, 0x20, 0x30),

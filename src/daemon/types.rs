@@ -211,6 +211,9 @@ pub struct FlowWM {
     /// focus — closing the gap when `EVENT_SYSTEM_FOREGROUND` is dropped under
     /// rapid window churn. (`docs/src/dev-guide/event-pipelines.md`)
     pub(super) last_foreground_sync: std::time::Instant,
+
+    /// Single reusable focus border controller used when `focused_tiled_only = true`.
+    pub(super) focus_border: super::borders::FocusBorder,
 }
 
 impl FlowWM {

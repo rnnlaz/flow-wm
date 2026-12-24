@@ -220,18 +220,24 @@ impl FlowWM {
             Some((focused_id, diff_opt)) => {
                 let target_hwnd = focused_id.0;
 
-                // Push OS foreground focus. The resulting
-                // EVENT_SYSTEM_FOREGROUND is handled by on_focus_changed (the
-                // single sink), which updates the registry focus and recolors
-                // both the old and new windows' borders. Do NOT set_focused
-                // here — see the doc comment above.
                 if !registry_win32::set_foreground_window(target_hwnd) {
                     log::warn!("dispatch_focus: SetForegroundWindow failed for hwnd {target_hwnd}");
                 }
 
-                // Animate the camera shift if the viewport moved.
+                if target_hwnd != id.0 {
+                    self.registry.set_focused(target_hwnd);
+                    if !self.config.borders.focused_tiled_only {
+                        self.refresh_border_for(id.0);
+                        self.refresh_border_for(target_hwnd);
+                    }
+                }
+
+                // Animate the camera shift if the viewport moved; otherwise
+                // light up the newly focused window's border immediately.
                 if let Some(diff) = diff_opt {
                     self.animate_layout(&diff);
+                } else {
+                    self.sync_focus_border();
                 }
 
                 SocketResponse::Ok

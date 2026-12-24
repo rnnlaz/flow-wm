@@ -156,6 +156,12 @@ const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
 /// hook table.
 const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
 
+/// `EVENT_OBJECT_CLOAKED` — DWM cloaked a window (e.g. virtual desktop switch).
+const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+
+/// `EVENT_OBJECT_UNCLOAKED` — DWM uncloaked a window (e.g. switching back to its virtual desktop).
+const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+
 /// `OBJID_WINDOW` — identifies the window object itself (not a child).
 const OBJID_WINDOW: i32 = 0x0000;
 
@@ -244,17 +250,18 @@ pub enum HookEvent {
         hwnd: isize,
     },
     /// A window's name (title) changed (`EVENT_OBJECT_NAMECHANGE`).
-    ///
-    /// This is the recovery path for windows whose title arrives *late* — most
-    /// notably Windows Terminal, which sets its title asynchronously after its
-    /// hosted shell starts. Because `EVENT_OBJECT_CREATE` fires before the
-    /// title exists, flow's title-empty gate drops such windows after a short
-    /// retry window. `NAMECHANGE` gives flow a second chance: when the title
-    /// finally lands, the daemon re-attempts registration **only for windows
-    /// not already tracked** (re-classifying a tracked window on every title
-    /// change would cause layout churn).
     NameChange {
         /// The window whose title changed.
+        hwnd: isize,
+    },
+    /// A window was DWM-cloaked (`EVENT_OBJECT_CLOAKED`, e.g. virtual desktop switch).
+    Cloaked {
+        /// The cloaked window handle value.
+        hwnd: isize,
+    },
+    /// A window was DWM-uncloaked (`EVENT_OBJECT_UNCLOAKED`).
+    Uncloaked {
+        /// The uncloaked window handle value.
         hwnd: isize,
     },
     /// A floating window's screen rect changed (`EVENT_OBJECT_LOCATIONCHANGE`).
@@ -903,6 +910,25 @@ fn register_hooks() -> Vec<HWINEVENTHOOK> {
         log::error!("failed to hook LOCATIONCHANGE");
     }
 
+    // Hook: EVENT_OBJECT_CLOAKED + EVENT_OBJECT_UNCLOAKED (virtual desktop switches)
+    let h = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_CLOAKED,
+            EVENT_OBJECT_UNCLOAKED,
+            None,
+            Some(hook_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if is_valid_hook(h) {
+        hooks.push(h);
+        log::debug!("hook registered: CLOAKED/UNCLOAKED");
+    } else {
+        log::error!("failed to hook CLOAKED/UNCLOAKED");
+    }
+
     hooks
 }
 
@@ -968,6 +994,8 @@ unsafe extern "system" fn hook_callback(
         EVENT_OBJECT_STATECHANGE => HookEvent::StateChange { hwnd: hwnd_val },
         EVENT_OBJECT_NAMECHANGE => HookEvent::NameChange { hwnd: hwnd_val },
         EVENT_OBJECT_LOCATIONCHANGE => HookEvent::LocationChange { hwnd: hwnd_val },
+        EVENT_OBJECT_CLOAKED => HookEvent::Cloaked { hwnd: hwnd_val },
+        EVENT_OBJECT_UNCLOAKED => HookEvent::Uncloaked { hwnd: hwnd_val },
         EVENT_SYSTEM_MOVESIZESTART => HookEvent::MoveSizeStart { hwnd: hwnd_val },
         EVENT_SYSTEM_MOVESIZEEND => HookEvent::MoveSizeEnd { hwnd: hwnd_val },
         _ => return, // Ignore other events in the range.

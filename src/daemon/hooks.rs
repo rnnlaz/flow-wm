@@ -179,7 +179,9 @@ impl FlowWM {
         // callback stops forwarding it. Harmless no-op for tiled/ignored windows.
         remove_float_hwnd(hwnd);
 
+        self.focus_border.evict_window(hwnd);
         self.registry.remove_window(hwnd);
+        self.sync_focus_border();
         // Border overlay: cleaned up automatically — `remove_window` drops the
         // Window, whose `border: Option<Border>` field drops the Border, whose
         // Drop impl calls DestroyWindow on the overlay HWND.
@@ -404,8 +406,11 @@ impl FlowWM {
 
         let target = WindowId(hwnd);
 
-        // Bail for untracked/ignored windows (taskbar, tray, off-monitor).
+        // Bail for untracked/ignored windows (taskbar, tray, off-monitor,
+        // or another Windows virtual desktop). Still sync the focus border so
+        // switching to another virtual desktop hides the border immediately.
         let Some(home_ws) = self.active_monitor().find_workspace_containing(target) else {
+            self.sync_focus_border();
             return;
         };
 
@@ -420,23 +425,26 @@ impl FlowWM {
         // For tiling windows: update the layout cursor and scroll the camera to
         // reveal the column. Floating windows only need the workspace switch
         // above — they float above all columns.
+        let mut animated = false;
         if self.registry.is_tiling(hwnd) {
             self.active_scrolling_mut().set_focus(target);
             if let Some(diff) = self.active_scrolling_mut().ensure_focused_visible() {
                 self.animate_layout(&diff);
+                animated = true;
             }
         }
 
-        // Refresh the new foreground first, then the previous one. `set_focused`
-        // ignores untracked HWNDs, so if `hwnd` is the taskbar / a dialog,
-        // `focused()` is unchanged and neither refresh recolors anything
-        // (short-circuit). If `hwnd` is newly-tracked, only it and the prior
-        // focus actually change color.
-        self.refresh_border_for(hwnd);
-        if let Some(prev) = prev_focus
-            && prev != hwnd
-        {
-            self.refresh_border_for(prev);
+        if self.config.borders.focused_tiled_only {
+            if !animated {
+                self.sync_focus_border();
+            }
+        } else {
+            if let Some(prev) = prev_focus
+                && prev != hwnd
+            {
+                self.refresh_border_for(prev);
+            }
+            self.refresh_border_for(hwnd);
         }
     }
 
@@ -460,16 +468,23 @@ impl FlowWM {
         self.last_foreground_sync = std::time::Instant::now();
 
         let Some(true_fg) = registry_win32::get_foreground_window() else {
+            self.sync_focus_border();
             return;
         };
 
-        // Common case: tracked focus already matches reality → no-op.
+        // Common case: tracked focus already matches reality. Still reconcile
+        // the focus border so switching to/from another Windows virtual desktop
+        // (which cloaks/uncloaks windows without changing tracked focus) hides
+        // or restores the overlay promptly.
         if self.registry.focused().map(|id| id.0) == Some(true_fg) {
+            self.sync_focus_border();
             return;
         }
 
-        // Ignore untracked foregrounds (taskbar, tray, popups, foreign apps).
+        // Ignore untracked foregrounds (taskbar, tray, popups, foreign apps,
+        // or windows on another Windows virtual desktop).
         if !self.registry.is_tracked(true_fg) {
+            self.sync_focus_border();
             return;
         }
 

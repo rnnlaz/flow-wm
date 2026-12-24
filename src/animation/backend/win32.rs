@@ -9,7 +9,8 @@
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    GetWindowRect, IsWindow, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowPos,
 };
 
 use crate::animation::backend::WindowBackend;
@@ -88,25 +89,29 @@ impl WindowBackend for Win32Backend {
     /// [`SWP_NOZORDER`] flag, which means the existing Z-order of each
     /// window is left unchanged.
     fn apply_batch(&self, updates: &[(WindowRef, Rect)]) -> Result<()> {
+        let with_resize: Vec<(WindowRef, Rect, bool)> =
+            updates.iter().map(|&(w, r)| (w, r, true)).collect();
+        self.apply_batch_frame(&with_resize)
+    }
+
+    fn apply_batch_frame(&self, updates: &[(WindowRef, Rect, bool)]) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
         }
 
         let mut first_error = None;
-        for (window, rect) in updates {
-            let result = unsafe {
-                SetWindowPos(
-                    HWND(window.0 as _),
-                    None, // hwnd_insert_after: preserve Z-order
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
-
-            if let Err(e) = result {
+        for &(window, rect, resized) in updates {
+            let hwnd = HWND(window.0 as _);
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                continue;
+            }
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if !resized {
+                flags |= SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+            }
+            if let Err(e) =
+                unsafe { SetWindowPos(hwnd, None, rect.x, rect.y, rect.w, rect.h, flags) }
+            {
                 log::warn!("SetWindowPos failed for window {:?}: {e}", window);
                 if first_error.is_none() {
                     first_error = Some(e);
@@ -114,8 +119,6 @@ impl WindowBackend for Win32Backend {
             }
         }
 
-        // Return the first error encountered, if any.
-        // Individual failures are logged but don't prevent other windows from being moved.
         match first_error {
             Some(e) => Err(AnimationError::Backend(e.message().to_string())),
             None => Ok(()),

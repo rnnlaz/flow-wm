@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::animation::AnimatorConfig;
-use crate::animation::config::PositionAnimation;
+use crate::animation::config::{PositionAnimation, SizeAnimation};
 use crate::animation::easing::EasingStyle;
 use crate::config::types::ConfigEasing;
 use crate::config::types::FlowConfig;
@@ -144,6 +144,7 @@ pub(super) fn derive_animator_config(
     AnimatorConfig {
         duration,
         position_animation,
+        size_animation: SizeAnimation::Snap,
         ..AnimatorConfig::default()
     }
 }

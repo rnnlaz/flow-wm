@@ -111,6 +111,11 @@ pub enum SizeAnimation {
     /// Smooth ease-in and ease-out for size (`EaseInOutCubic`).
     EaseInOut,
 
+    /// Snap width and height immediately to target on frame 1 while still
+    /// animating position smoothly. Avoids per-frame reflow/black bands in
+    /// Chromium/Electron windows on Windows.
+    Snap,
+
     /// Skip interpolation for any size axis that is unchanged, treating
     /// those moves as pure translations for that axis.
     ///

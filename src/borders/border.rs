@@ -28,11 +28,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW,
-    GetWindowRect, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SIZE, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GW_HWNDPREV, GWLP_USERDATA, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, HWND_TOP, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SIZE,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 use windows::core::w;
@@ -176,6 +176,20 @@ fn ensure_window_class_registered() -> Result<(), String> {
 #[derive(Debug, Clone)]
 pub struct Border {
     inner: Arc<BorderInner>,
+}
+
+/// Resolve the `hWndInsertAfter` anchor that seats `overlay` strictly above
+/// `target` in Z-order while staying below any windows raised over `target`.
+fn z_insert_above(target: HWND, overlay: HWND) -> HWND {
+    let mut above = unsafe { GetWindow(target, GW_HWNDPREV) }.unwrap_or(HWND(std::ptr::null_mut()));
+    if above == overlay {
+        above = unsafe { GetWindow(above, GW_HWNDPREV) }.unwrap_or(HWND(std::ptr::null_mut()));
+    }
+    if above.0.is_null() {
+        HWND_TOP
+    } else {
+        above
+    }
 }
 
 /// Shared mutable state behind [`Border`]'s `Arc`.
@@ -342,14 +356,11 @@ impl Border {
             return;
         }
         let overlay_hwnd = HWND(raw as *mut _);
-        let target_hwnd = HWND(self.inner.target as *mut _);
-        // SAFETY: SetWindowPos on our own overlay, asking the OS to place it
-        // just above the target sibling in z-order. NOMOVE|NOSIZE|NOACTIVATE|
-        // NOSENDCHANGING restrict the effect to z-order only.
+        let insert_after = z_insert_above(HWND(self.inner.target as *mut _), overlay_hwnd);
         let _ = unsafe {
             SetWindowPos(
                 overlay_hwnd,
-                Some(target_hwnd),
+                Some(insert_after),
                 0,
                 0,
                 0,
@@ -541,22 +552,15 @@ impl Border {
             return;
         }
         let overlay_hwnd = HWND(raw as *mut _);
-        let target_hwnd = HWND(self.inner.target as *mut _);
-        // SAFETY: SetWindowPos on our own overlay window. Passing the target
-        // as hwndInsertAfter seats the overlay just above the target in
-        // z-order (replacing the old WS_EX_TOPMOST approach), so floating /
-        // ignored windows the user raises above the target correctly cover
-        // the border. NOACTIVATE | NOSENDCHANGING: don't steal focus and
-        // avoid re-entrant WM_WINDOWPOSCHANGING callbacks. We deliberately
-        // do NOT use SWP_NOZORDER (we want to set z-order) and NOT
-        // SWP_ASYNCWINDOWPOS (this runs on the IPC thread, synchronous
-        // dispatch is correct). If the size changed, Win32 sends WM_SIZE,
-        // whose handler (overlay_wnd_proc) rebuilds the bitmap. See
-        // `docs/src/dev-guide/borders.md`.
+        let insert_after = if self.inner.target != 0 {
+            z_insert_above(HWND(self.inner.target as *mut _), overlay_hwnd)
+        } else {
+            HWND_TOP
+        };
         let _ = unsafe {
             SetWindowPos(
                 overlay_hwnd,
-                Some(target_hwnd),
+                Some(insert_after),
                 visible_rect.x,
                 visible_rect.y,
                 visible_rect.width,

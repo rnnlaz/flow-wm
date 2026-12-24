@@ -250,6 +250,7 @@ impl FlowWM {
         }));
 
         set_dragged_hwnd(hwnd);
+        self.focus_border.hide();
 
         // Recolor the border to focused to give visual feedback.
         let focused_style = style_for_state(&self.config.borders, BorderState::Focused);

@@ -203,14 +203,10 @@ fn z_insert_above(target: HWND, overlay: HWND) -> HWND {
 struct BorderInner {
     /// Overlay window HWND. `0` after [`destroy`](Border::destroy) / drop.
     overlay: Mutex<isize>,
-    /// The managed window this border wraps. The overlay is seated just ABOVE
-    /// this HWND in z-order (via `SetWindowPos(overlay, target, …)`) rather
-    /// than using `WS_EX_TOPMOST`, so windows the user raises above the target
-    /// (floats, ignored windows) correctly cover the border. Set once at
-    /// construction; immutable for the border's lifetime — an HWND is stable
-    /// for the window's life, and the border is destroyed when its target
-    /// leaves the registry.
-    target: isize,
+    /// The managed window this border wraps. Stored behind a mutex so a single
+    /// reusable focus overlay can retarget between windows without recreating
+    /// the HWND or DIB surface.
+    target: Mutex<isize>,
     /// Current style (color + thickness).
     style: Mutex<BorderStyle>,
     /// Cached DWM corner preference resolved once from the target window at
@@ -228,6 +224,9 @@ struct BorderInner {
     /// workspace switches, where the ring geometry is stable and only the
     /// color (Focused ↔ Unfocused) or position differs.
     surface: Mutex<Option<CachedSurface>>,
+    /// Optional opacity override used during fade-in transitions. When `Some`,
+    /// overrides `style.alpha` in `UpdateLayeredWindow`.
+    alpha_override: Mutex<Option<u8>>,
 }
 
 impl Border {
@@ -262,9 +261,6 @@ impl Border {
             WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0,
         );
         let style_flags = WINDOW_STYLE(WS_POPUP.0);
-        // SAFETY: CreateWindowExW creates a top-level layered window. The
-        // class is registered above; OVERLAY_CLASS_NAME is a static PCWSTR.
-        // A 1×1 hidden layered window is harmless until set_geometry runs.
         let hwnd = unsafe {
             CreateWindowExW(
                 ex_style,
@@ -286,7 +282,7 @@ impl Border {
         let border = Self {
             inner: Arc::new(BorderInner {
                 overlay: Mutex::new(hwnd.0 as isize),
-                target: target_hwnd,
+                target: Mutex::new(target_hwnd),
                 style: Mutex::new(style),
                 // Cache the corner preference baked into the creation style so
                 // the daemon can reuse it on subsequent recolors without
@@ -294,6 +290,7 @@ impl Border {
                 corner_preference: style.corner_preference,
                 // No bitmap rendered yet — the first `paint` builds it.
                 surface: Mutex::new(None),
+                alpha_override: Mutex::new(None),
             }),
         };
         // Store a back-pointer to BorderInner so `overlay_wnd_proc` can find
@@ -355,8 +352,12 @@ impl Border {
         if raw == 0 {
             return;
         }
+        let target_raw = *self.inner.target.lock().expect("target mutex poisoned");
+        if target_raw == 0 {
+            return;
+        }
         let overlay_hwnd = HWND(raw as *mut _);
-        let insert_after = z_insert_above(HWND(self.inner.target as *mut _), overlay_hwnd);
+        let insert_after = z_insert_above(HWND(target_raw as *mut _), overlay_hwnd);
         let _ = unsafe {
             SetWindowPos(
                 overlay_hwnd,
@@ -378,9 +379,6 @@ impl Drop for BorderInner {
         if raw == 0 {
             return;
         }
-        // SAFETY: `raw` came from a valid HWND created in `Border::create`.
-        // After DestroyWindow the handle is invalid; we clear it under the
-        // lock so re-entrant calls (or a stray clone dropping later) no-op.
         let hwnd = HWND(raw as *mut _);
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) };
         *guard = 0;
@@ -457,6 +455,11 @@ impl BorderInner {
         }
         let overlay_hwnd = HWND(raw as *mut _);
         let style = *self.style.lock().expect("style mutex poisoned");
+        let alpha = self
+            .alpha_override
+            .lock()
+            .expect("alpha_override mutex poisoned")
+            .unwrap_or(style.alpha);
 
         let mut surface_guard = self.surface.lock().expect("surface mutex poisoned");
         let shape_matches = surface_guard
@@ -472,7 +475,7 @@ impl BorderInner {
             // Same ring geometry, new color: recolor the cached pixels in
             // place and re-upload. Avoids CreateDIBSection + fill_border_ring.
             surface.recolor(style.color);
-            surface.upload(overlay_hwnd, &rect);
+            surface.upload(overlay_hwnd, &rect, alpha);
             return;
         }
         // Shape changed (size / thickness / corner) or first paint. Prefer the
@@ -481,7 +484,7 @@ impl BorderInner {
         let reused = match surface_guard.as_mut() {
             Some(surface) if surface.buffer_fits(w, h) => {
                 surface.render_ring(w, h, &style);
-                surface.upload(overlay_hwnd, &rect);
+                surface.upload(overlay_hwnd, &rect, alpha);
                 true
             }
             _ => false,
@@ -491,7 +494,7 @@ impl BorderInner {
             // capacity-sized DIB, composite, upload, and replace the cache
             // (dropping the old one frees its GDI handles).
             if let Some(surface) = CachedSurface::build(w, h, &style) {
-                surface.upload(overlay_hwnd, &rect);
+                surface.upload(overlay_hwnd, &rect, alpha);
                 *surface_guard = Some(surface);
             }
             // GDI failure: leave the previous cache intact so a transient
@@ -544,6 +547,13 @@ impl Border {
     /// queries the overlay's actual position at repaint time, which stays
     /// correct even after the animator moves the overlay via `SetWindowPos`.
     pub(crate) fn set_geometry(&self, visible_rect: Rect) {
+        let target_raw = *self.inner.target.lock().expect("target mutex poisoned");
+        self.set_geometry_for(target_raw, visible_rect);
+    }
+
+    /// Retarget the overlay to `target_hwnd` and position it over `visible_rect`,
+    /// seated strictly above `target_hwnd` in Z-order.
+    pub(crate) fn set_geometry_for(&self, target_hwnd: isize, visible_rect: Rect) {
         if visible_rect.is_empty() {
             return;
         }
@@ -551,9 +561,10 @@ impl Border {
         if raw == 0 {
             return;
         }
+        *self.inner.target.lock().expect("target mutex poisoned") = target_hwnd;
         let overlay_hwnd = HWND(raw as *mut _);
-        let insert_after = if self.inner.target != 0 {
-            z_insert_above(HWND(self.inner.target as *mut _), overlay_hwnd)
+        let insert_after = if target_hwnd != 0 {
+            z_insert_above(HWND(target_hwnd as *mut _), overlay_hwnd)
         } else {
             HWND_TOP
         };
@@ -568,9 +579,6 @@ impl Border {
                 SWP_NOACTIVATE | SWP_NOSENDCHANGING,
             )
         };
-        // No explicit paint() call: if the size changed, WM_SIZE was already
-        // dispatched synchronously (same thread) and on_wm_size rebuilt the
-        // bitmap. If move-only, the compositor translates the cached bitmap.
     }
 
     /// Update the border color/thickness and repaint at the overlay's current
@@ -615,6 +623,52 @@ impl Border {
         // SAFETY: ShowWindow is sound for any HWND value; we own this one.
         let _ = unsafe { ShowWindow(hwnd, cmd) };
     }
+
+    /// Override the overlay's `SourceConstantAlpha` without re-rendering or
+    /// moving the layered window. Passing `None` restores `style.alpha`.
+    pub(crate) fn set_alpha_override(&self, alpha: Option<u8>) {
+        *self
+            .inner
+            .alpha_override
+            .lock()
+            .expect("alpha_override mutex poisoned") = alpha;
+        let raw = *self.inner.overlay.lock().expect("overlay mutex poisoned");
+        if raw == 0 {
+            return;
+        }
+        let has_surface = self
+            .inner
+            .surface
+            .lock()
+            .expect("surface mutex poisoned")
+            .is_some();
+        if !has_surface {
+            return;
+        }
+        let style_alpha = self.inner.style.lock().expect("style mutex poisoned").alpha;
+        let effective = alpha.unwrap_or(style_alpha);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: effective,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        // SAFETY: Updating only BLENDFUNCTION (hdcSrc/pptDst/psize = None) is
+        // valid once the layered surface has been uploaded at least once.
+        unsafe {
+            let _ = UpdateLayeredWindow(
+                HWND(raw as *mut _),
+                None,
+                None,
+                None,
+                None,
+                None,
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        }
+    }
 }
 
 // ── Cached layered surface ──────────────────────────────────────────
@@ -646,6 +700,8 @@ struct CachedSurface {
     thickness: u32,
     /// Corner preference baked into the cached ring shape.
     corner: CornerPreference,
+    /// Whether the cached surface is a soft inward glow vs hard ring.
+    glow: bool,
     /// The color currently baked into the cached pixels.
     color: Color,
     /// Cached alpha-coverage tile for the corner (top-left quadrant) at the
@@ -694,6 +750,7 @@ impl CachedSurface {
             && self.h == h
             && self.thickness == style.width_px
             && self.corner == style.corner_preference
+            && self.glow == style.glow
     }
 
     /// Whether the grow-only DIB can hold a `w × h` ring without reallocating.
@@ -714,17 +771,15 @@ impl CachedSurface {
         debug_assert!(self.buffer_fits(w, h), "caller must ensure buffer_fits");
         let thickness = style.width_px as usize;
         let corner_radius = corner_radius_px(style.corner_preference, thickness);
-        let half = (w as usize).min(h as usize) / 2;
-        let t = thickness.min(half);
-        let r = corner_radius.min(half);
-
-        // Re-render the corner tile only when the effective geometry changed
-        // (thickness / corner-pref config change, or a shrink that clamps the
-        // radius). Stable across ordinary resizes.
-        if r != self.tile_r || t != self.tile_t {
-            self.coverage = render_corner_coverage(r, t);
-            self.tile_r = r;
-            self.tile_t = t;
+        if !style.glow {
+            let half = (w as usize).min(h as usize) / 2;
+            let t = thickness.min(half);
+            let r = corner_radius.min(half);
+            if r != self.tile_r || t != self.tile_t {
+                self.coverage = render_corner_coverage(r, t);
+                self.tile_r = r;
+                self.tile_t = t;
+            }
         }
 
         let stride = self.buf_w as usize;
@@ -738,25 +793,35 @@ impl CachedSurface {
                 std::ptr::write_bytes(self.bits.add(y * stride), 0, wu);
             }
             let pixels = std::slice::from_raw_parts_mut(self.bits, self.len);
-            let colored = pack_bgra(style.color, 0xFF);
-            composite_ring(
-                pixels,
-                BufferLayout {
-                    stride,
-                    width: wu,
-                    height: hu,
-                },
-                thickness,
-                corner_radius,
-                &self.coverage,
-                colored,
-            );
+            if style.glow {
+                let inner_r = match style.corner_preference {
+                    CornerPreference::Square => 0.0_f64,
+                    CornerPreference::RoundedSmall => 4.0_f64,
+                    CornerPreference::Default | CornerPreference::Rounded => 8.0_f64,
+                };
+                render_soft_glow(pixels, stride, wu, hu, thickness, inner_r, style.color);
+            } else {
+                let colored = pack_bgra(style.color, 0xFF);
+                composite_ring(
+                    pixels,
+                    BufferLayout {
+                        stride,
+                        width: wu,
+                        height: hu,
+                    },
+                    thickness,
+                    corner_radius,
+                    &self.coverage,
+                    colored,
+                );
+            }
         }
 
         self.w = w;
         self.h = h;
         self.thickness = style.width_px;
         self.corner = style.corner_preference;
+        self.glow = style.glow;
         self.color = style.color;
     }
 
@@ -842,6 +907,7 @@ impl CachedSurface {
                 buf_h,
                 thickness: style.width_px,
                 corner: style.corner_preference,
+                glow: style.glow,
                 color: style.color,
                 coverage: Vec::new(),
                 // Force `render_ring` to render the tile on first composite.
@@ -891,7 +957,7 @@ impl CachedSurface {
     /// Upload the cached bitmap to `overlay_hwnd` at `rect` via
     /// `UpdateLayeredWindow` (`ULW_ALPHA`). Also re-asserts the composited
     /// position via `pt_dst`.
-    fn upload(&self, overlay_hwnd: HWND, rect: &Rect) {
+    fn upload(&self, overlay_hwnd: HWND, rect: &Rect, alpha: u8) {
         let pt_dst = POINT {
             x: rect.x,
             y: rect.y,
@@ -904,7 +970,7 @@ impl CachedSurface {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // SAFETY: UpdateLayeredWindow reads our cached memory DC (with the
@@ -972,6 +1038,65 @@ pub(crate) const fn pack_bgra(color: Color, alpha: u8) -> u32 {
     let b = color.b as u32;
     let a = alpha as u32;
     (a << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Render a smooth cubic-falloff inward glow along the inside edge of a
+/// `width × height` rounded rectangle, fading to transparent `glow_px` pixels
+/// inward and clipped cleanly at the outer rounded corners.
+fn render_soft_glow(
+    pixels: &mut [u32],
+    stride: usize,
+    width: usize,
+    height: usize,
+    glow_px: usize,
+    corner_radius: f64,
+    color: Color,
+) {
+    if glow_px == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let rgb24 = ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32);
+    let g = glow_px as f64;
+    let half_w = width as f64 * 0.5;
+    let half_h = height as f64 * 0.5;
+    let cx = half_w;
+    let cy = half_h;
+    let r = corner_radius.min(half_w).min(half_h);
+    let bx = half_w - r;
+    let by = half_h - r;
+
+    let band = (glow_px + (r.ceil() as usize)).min(width).min(height);
+    for y in 0..height {
+        let in_y_band = y < band || y >= height.saturating_sub(band);
+        let dy = (y as f64 + 0.5 - cy).abs() - by;
+        let row = y * stride;
+        if in_y_band {
+            for x in 0..width {
+                let dx = (x as f64 + 0.5 - cx).abs() - bx;
+                let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                if dist <= 0.0 && dist > -g {
+                    let u = 1.0 + dist / g;
+                    let alpha = (u * u * u * 255.0).round() as u8;
+                    if alpha > 0 {
+                        pixels[row + x] = pack_premultiplied(rgb24, alpha);
+                    }
+                }
+            }
+        } else {
+            let right_start = width.saturating_sub(band);
+            for x in (0..band).chain(right_start..width) {
+                let dx = (x as f64 + 0.5 - cx).abs() - bx;
+                let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r;
+                if dist <= 0.0 && dist > -g {
+                    let u = 1.0 + dist / g;
+                    let alpha = (u * u * u * 255.0).round() as u8;
+                    if alpha > 0 {
+                        pixels[row + x] = pack_premultiplied(rgb24, alpha);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Pack `rgb` (low 24 bits, `0xRRGGBB`) and `alpha` into a PREMULTIPLIED BGRA
@@ -2114,7 +2239,7 @@ mod tests {
         BorderInner {
             // `0` is the post-`DestroyWindow` sentinel (see `BorderInner::drop`).
             overlay: Mutex::new(0),
-            target: 0,
+            target: Mutex::new(0),
             style: Mutex::new(BorderStyle::new(
                 color(0, 0, 0),
                 1,
@@ -2122,6 +2247,7 @@ mod tests {
             )),
             corner_preference: CornerPreference::Square,
             surface: Mutex::new(None),
+            alpha_override: Mutex::new(None),
         }
     }
 

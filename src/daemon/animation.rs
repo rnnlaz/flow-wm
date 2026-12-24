@@ -74,12 +74,32 @@ impl FlowWM {
     /// mismatched coordinate spaces would cause visual distortion during
     /// the animation.
     pub(super) fn animate_layout(&mut self, layout: &AppliedLayout) {
+        let any_changed = layout.actual_layout.entries.iter().any(|entry| {
+            self.registry
+                .get_window(HWND(entry.window_id.0 as *mut _))
+                .and_then(|w| w.tiled_rect)
+                != Some(entry.rect)
+        });
+
         // Always sync registry state from the new layout, even if no windows
         // physically moved (col/row indices may have changed).
         self.registry
             .update_tiling_slots_from_layout(&layout.virtual_layout);
         self.registry.update_tiled_rects(&layout.actual_layout);
+
+        let will_animate =
+            any_changed && self.config.animation.enabled && self.config.animation.duration_ms > 0;
+        if will_animate {
+            self.defer_focus_border_for_animation(std::time::Duration::from_millis(
+                u64::from(self.config.animation.duration_ms),
+            ));
+        }
+
         self.submit_animation(layout);
+
+        if !will_animate {
+            self.sync_focus_border();
+        }
     }
 
     /// Submit animation targets for `layout` WITHOUT syncing registry state or
@@ -122,6 +142,12 @@ impl FlowWM {
         // old full-gap behavior. See `docs/src/dev-guide/borders.md`.
         let border_thickness = self.config.borders.thickness as i32;
         let border_overlap = self.config.borders.overlap as i32;
+        let border_glow = self.config.borders.glow;
+        let content_inset = if border_glow {
+            0
+        } else {
+            border_thickness - border_overlap
+        };
 
         let mut targets: Vec<WindowTarget> = Vec::new();
         for entry in &layout.actual_layout.entries {
@@ -153,7 +179,7 @@ impl FlowWM {
             // colored overlay ring.
             let window_rect = invisible_bounds
                 .visible_to_window(entry.rect)
-                .inset(border_thickness - border_overlap);
+                .inset(content_inset);
 
             log::debug!(
                 "animate: hwnd={} target ({},{},{},{}) [visible] \
@@ -266,6 +292,12 @@ impl FlowWM {
 
         let border_thickness = self.config.borders.thickness as i32;
         let border_overlap = self.config.borders.overlap as i32;
+        let border_glow = self.config.borders.glow;
+        let content_inset = if border_glow {
+            0
+        } else {
+            border_thickness - border_overlap
+        };
 
         // Build the combined target list. Iterating with explicit loops
         // (rather than `flat_map`) lets us hold one `&self.registry` borrow
@@ -293,7 +325,7 @@ impl FlowWM {
                 // mental model clear.
                 let window_rect = invisible_bounds
                     .visible_to_window(entry.rect)
-                    .inset(border_thickness - border_overlap);
+                    .inset(content_inset);
                 targets.push(WindowTarget::new(
                     WindowRef(entry.window_id.0),
                     IVec2::new(window_rect.x, window_rect.y + y_offset),
@@ -316,6 +348,12 @@ impl FlowWM {
 
         if targets.is_empty() {
             return;
+        }
+
+        if self.config.animation.enabled && self.config.animation.duration_ms > 0 {
+            self.defer_focus_border_for_animation(std::time::Duration::from_millis(
+                u64::from(self.config.animation.duration_ms),
+            ));
         }
 
         // Suppress LOCATIONCHANGE capture for the animation's duration so the
@@ -372,6 +410,12 @@ impl FlowWM {
     pub(super) fn teleport_workspaces(&self, batches: &[(ActualLayout, i32)]) {
         let border_thickness = self.config.borders.thickness as i32;
         let border_overlap = self.config.borders.overlap as i32;
+        let border_glow = self.config.borders.glow;
+        let content_inset = if border_glow {
+            0
+        } else {
+            border_thickness - border_overlap
+        };
         for (layout, y_offset) in batches {
             for entry in &layout.entries {
                 let window = self.registry.get_window(HWND(entry.window_id.0 as *mut _));
@@ -379,7 +423,7 @@ impl FlowWM {
 
                 let window_rect = invisible_bounds
                     .visible_to_window(entry.rect)
-                    .inset(border_thickness - border_overlap);
+                    .inset(content_inset);
                 let target_y = window_rect.y + y_offset;
 
                 // Direct SetWindowPos — bypass the animator entirely.
@@ -430,6 +474,12 @@ impl FlowWM {
     pub(super) fn teleport_preview(&self, preview: &AppliedLayout) {
         let border_thickness = self.config.borders.thickness as i32;
         let border_overlap = self.config.borders.overlap as i32;
+        let border_glow = self.config.borders.glow;
+        let content_inset = if border_glow {
+            0
+        } else {
+            border_thickness - border_overlap
+        };
 
         // Active-drag exclusion filter — same intent as submit_animation's, so
         // the animator-free teleport also leaves the dragged window alone.
@@ -456,7 +506,7 @@ impl FlowWM {
 
             let window_rect = invisible_bounds
                 .visible_to_window(entry.rect)
-                .inset(border_thickness - border_overlap);
+                .inset(content_inset);
             // Direct SetWindowPos — bypass the animator entirely so the boundary
             // follows the cursor with no tween lag.
             let _ = crate::registry::win32::set_window_rect(

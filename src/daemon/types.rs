@@ -215,6 +215,9 @@ pub struct FlowWM {
     /// Boundary detent state `(window, dir: +1 expand / -1 shrink, ticks, last_tick)`
     /// preventing accidental maximize/minimize on a single scroll-wheel overshoot.
     pub(super) resize_detent: Option<(crate::common::WindowId, i8, u8, std::time::Instant)>,
+
+    /// Single reusable focus border controller used when `focused_tiled_only = true`.
+    pub(super) focus_border: super::borders::FocusBorder,
 }
 
 impl FlowWM {

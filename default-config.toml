@@ -89,6 +89,9 @@ strategy = "original_slot"
 # Colors are hex strings of the form "#RRGGBB".
 [borders]
 enabled = true
+focused_tiled_only = false
+glow = false
+alpha = 255
 thickness = 3
 overlap = 1
 focused_color = "#00AAFF"

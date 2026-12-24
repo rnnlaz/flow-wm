@@ -52,6 +52,8 @@ pub fn style_for_state(cfg: &BorderConfig, state: BorderState) -> BorderStyle {
         color,
         width_px: cfg.thickness,
         corner_preference: CornerPreference::default(),
+        alpha: cfg.alpha,
+        glow: cfg.glow,
     }
 }
 

@@ -486,6 +486,7 @@ impl FlowWM {
         match self.active_scrolling_mut().expand_column(id) {
             Some(diff) => {
                 self.animate_layout(&diff);
+                self.remember_window_width(id);
                 SocketResponse::Ok
             }
             None => SocketResponse::Error {
@@ -512,6 +513,7 @@ impl FlowWM {
         match self.active_scrolling_mut().shrink_column(id) {
             Some(diff) => {
                 self.animate_layout(&diff);
+                self.remember_window_width(id);
                 SocketResponse::Ok
             }
             None => SocketResponse::Error {
@@ -567,6 +569,7 @@ impl FlowWM {
         match self.active_scrolling_mut().set_column_width(id, target_px) {
             Some(diff) => {
                 self.animate_layout(&diff);
+                self.remember_window_width(id);
                 SocketResponse::Ok
             }
             None => SocketResponse::Error {
@@ -624,6 +627,7 @@ impl FlowWM {
         match self.active_scrolling_mut().toggle_monocle(id) {
             Some(diff) => {
                 self.animate_layout(&diff);
+                self.remember_window_width(id);
                 SocketResponse::Ok
             }
             None => SocketResponse::Error {
@@ -1200,6 +1204,39 @@ impl FlowWM {
             .set_learned_rules(self.history.rules().to_vec());
     }
 
+    /// Persist the current column width of `id` into `history-flow-rules.toml`
+    /// so future windows of the same app restore their last width.
+    pub(super) fn remember_window_width(&mut self, id: WindowId) {
+        let Some(width_px) = self.active_scrolling().column_width_of(id) else {
+            return;
+        };
+        if width_px <= 0 {
+            return;
+        }
+        let Some((exe, class)) = self
+            .registry
+            .get_window(HWND(id.0 as *mut _))
+            .filter(|w| !w.exe.is_empty())
+            .map(|w| (w.exe.clone(), w.class.clone()))
+        else {
+            return;
+        };
+        if !self.history.record_width(&exe, Some(&class), width_px as u32) {
+            return;
+        }
+        if let Err(e) = self.history.save(&history_rules_path_in(&self.config_dir)) {
+            log::warn!("failed to persist history-flow-rules.toml: {e}");
+        }
+        self.registry
+            .set_learned_rules(self.history.rules().to_vec());
+    }
+
+    /// Look up the last persisted column width for `id`, if any.
+    pub(super) fn remembered_width_for(&self, id: WindowId) -> Option<u32> {
+        let win = self.registry.get_window(HWND(id.0 as *mut _))?;
+        self.history.width_for(&win.exe, Some(&win.class))
+    }
+
     /// Transition a window from tiling to floating.
     ///
     /// Removes the window from the active [`ScrollingSpace`], places it into the
@@ -1211,6 +1248,8 @@ impl FlowWM {
     /// [`register_float`] (the `state` field on [`Window`](crate::registry::types::Window)
     /// is `pub`).
     fn set_window_to_float(&mut self, focused: WindowId) -> SocketResponse {
+        self.remember_window_width(focused);
+
         // a) Remove from scrolling. remove_window handles focus fallback
         //    (next_available_window) and ensure_column_visible internally.
         let source_applied = self
@@ -1326,10 +1365,17 @@ impl FlowWM {
         // b) Insert into scrolling. insert_window places after
         //    last_focused_window, shifts right, sets last_focused_window,
         //    and calls ensure_column_visible internally.
-        let dest_applied = self
-            .active_monitor_mut()
-            .active_scrolling_mut()
-            .insert_window(focused);
+        let saved_width = self.remembered_width_for(focused);
+        let dest_applied = match saved_width {
+            Some(w) => self
+                .active_monitor_mut()
+                .active_scrolling_mut()
+                .insert_window_with_exact_width(focused, w),
+            None => self
+                .active_monitor_mut()
+                .active_scrolling_mut()
+                .insert_window(focused),
+        };
         let dest_virtual = dest_applied.virtual_layout.clone();
         let dest_actual = dest_applied.actual_layout.clone();
 

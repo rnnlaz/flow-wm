@@ -218,6 +218,13 @@ impl ScrollingSpace {
         self.actual.clone()
     }
 
+    /// Look up the current column width in pixels for `window`, if present.
+    #[must_use]
+    pub fn column_width_of(&self, window: WindowId) -> Option<i32> {
+        let (col, _) = self.virtual_layout.find_window(window)?;
+        Some(self.virtual_layout.columns[col].width_px)
+    }
+
     /// Get a reference to the current virtual layout.
     #[must_use]
     pub fn virtual_layout(&self) -> &VirtualLayout {
@@ -578,6 +585,47 @@ impl ScrollingSpace {
             &self.virtual_layout,
             focused,
             window,
+            &self.config,
+        );
+        self.last_focused_window = Some(window);
+        self.apply_mutation(new_layout)
+    }
+
+    /// Insert a new window as a column after the focused window with an exact
+    /// pixel width clamped to `[min_column_width_px, abs_max_width]`.
+    pub fn insert_window_with_exact_width(
+        &mut self,
+        window: WindowId,
+        width_px: u32,
+    ) -> AppliedLayout {
+        let focused = self.last_focused_window;
+        let (min_w, max_w) = self.column_width_bounds();
+        let width = (width_px as i32).clamp(min_w, max_w);
+        let new_layout = mutations::insert_window_after_focused_with_width(
+            &self.virtual_layout,
+            focused,
+            window,
+            width,
+            &self.config,
+        );
+        self.last_focused_window = Some(window);
+        self.apply_mutation(new_layout)
+    }
+
+    /// Append a window as a new column at the right with an exact pixel width
+    /// clamped to `[min_column_width_px, abs_max_width]`.
+    pub fn add_window_with_exact_width(
+        &mut self,
+        window: WindowId,
+        width_px: u32,
+    ) -> AppliedLayout {
+        let (min_w, max_w) = self.column_width_bounds();
+        let width = (width_px as i32).clamp(min_w, max_w);
+        let new_layout = mutations::insert_window_after_focused_with_width(
+            &self.virtual_layout,
+            None,
+            window,
+            width,
             &self.config,
         );
         self.last_focused_window = Some(window);

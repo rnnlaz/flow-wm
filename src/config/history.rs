@@ -114,6 +114,66 @@ impl HistoryStore {
         true
     }
 
+    /// Look up the last saved column width for an app (`exe + class`, falling
+    /// back to `exe`-only).
+    #[must_use]
+    pub fn width_for(&self, exe: &str, class: Option<&str>) -> Option<u32> {
+        if exe.is_empty() {
+            return None;
+        }
+        let class = class.filter(|c| !c.is_empty());
+        self.config
+            .rules
+            .iter()
+            .find(|r| r.match_.exe.as_deref() == Some(exe) && r.match_.class.as_deref() == class)
+            .and_then(|r| r.initial_width_px)
+            .or_else(|| {
+                self.config
+                    .rules
+                    .iter()
+                    .find(|r| {
+                        r.match_.exe.as_deref() == Some(exe) && r.match_.class.is_none()
+                    })
+                    .and_then(|r| r.initial_width_px)
+            })
+    }
+
+    /// Record (or update) the last column width for an app (`exe + class`).
+    ///
+    /// Preserves any existing `action`; if no rule exists yet, creates one with
+    /// [`WindowAction::Tile`]. Returns `true` if the store changed.
+    pub fn record_width(&mut self, exe: &str, class: Option<&str>, width_px: u32) -> bool {
+        if exe.is_empty() || width_px == 0 {
+            return false;
+        }
+        let class = class.filter(|c| !c.is_empty());
+
+        if let Some(rule) = self
+            .config
+            .rules
+            .iter_mut()
+            .find(|r| r.match_.exe.as_deref() == Some(exe) && r.match_.class.as_deref() == class)
+        {
+            if rule.initial_width_px == Some(width_px) {
+                return false;
+            }
+            rule.initial_width_px = Some(width_px);
+            return true;
+        }
+
+        self.config.rules.push(WindowRule {
+            match_: MatchRule {
+                exe: Some(exe.to_owned()),
+                class: class.map(|c| c.to_owned()),
+                ..MatchRule::default()
+            },
+            action: WindowAction::Tile,
+            initial_width_px: Some(width_px),
+            override_persist: false,
+        });
+        true
+    }
+
     /// Serialize to TOML and write atomically (write-to-temp + rename) to
     /// the given path. Best-effort: the caller logs and continues.
     ///

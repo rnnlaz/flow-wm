@@ -297,6 +297,44 @@ impl WindowRegistry {
         );
     }
 
+    /// Registers an explicitly opted-in window as an active tiling window,
+    /// recording its exact pre-manage geometry and maximized state.
+    ///
+    /// Returns `false` if the window is already tracked.
+    pub fn register_opt_in_window(
+        &mut self,
+        info: &win32::WindowInfo,
+        pre_manage_rect: Rect,
+        pre_manage_maximized: bool,
+    ) -> bool {
+        let key = hwnd_key(info.hwnd);
+        if self.windows.contains_key(&key) {
+            return false;
+        }
+
+        let invisible_bounds = win32::get_invisible_bounds(info.hwnd);
+        let mut window = Window::new(
+            info.hwnd,
+            info.exe.clone(),
+            info.title.clone(),
+            info.class.clone(),
+            std::path::PathBuf::from(&info.process_path),
+            pre_manage_rect,
+            WindowState::Tiling(TilingState::Active { col: 0, row: 0 }),
+            invisible_bounds,
+        );
+        window.pre_manage_maximized = pre_manage_maximized;
+
+        self.windows.insert(key, window);
+        log::info!(
+            "opt-in registered window: {:?} ({}) class={:?} maximized={pre_manage_maximized}",
+            info.hwnd,
+            info.exe,
+            info.class,
+        );
+        true
+    }
+
     /// Removes a window from the registry.
     ///
     /// Called when `EVENT_OBJECT_DESTROY` is received. If the removed window
@@ -3397,5 +3435,46 @@ mod tests {
             !has_owner(windows.child),
             "WS_CHILD controls should have no GW_OWNER — that's why has_parent exists"
         );
+    }
+
+    #[test]
+    fn register_opt_in_window_records_pre_manage_rect_and_maximized() {
+        let rules = WindowRulesConfig::default();
+        let mut registry = WindowRegistry::new(&rules, &rules);
+        let hwnd = HWND(0x4242 as *mut _);
+        let pre_rect = Rect {
+            x: 120,
+            y: 80,
+            width: 1024,
+            height: 768,
+        };
+        let info = win32::WindowInfo {
+            hwnd,
+            title: "OptInApp".into(),
+            class: "OptInClass".into(),
+            rect: Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            exe: "optin.exe".into(),
+            process_path: "C:\\optin.exe".into(),
+            is_visible: true,
+            is_maximized: false,
+            is_fullscreen: false,
+        };
+
+        assert!(registry.register_opt_in_window(&info, pre_rect, true));
+        // Duplicate registration is a no-op returning false.
+        assert!(!registry.register_opt_in_window(&info, pre_rect, false));
+
+        let win = registry.get_window(hwnd).expect("window registered");
+        assert_eq!(win.pre_manage_rect, pre_rect);
+        assert!(win.pre_manage_maximized);
+        assert!(matches!(
+            win.state,
+            WindowState::Tiling(TilingState::Active { col: 0, row: 0 })
+        ));
     }
 }

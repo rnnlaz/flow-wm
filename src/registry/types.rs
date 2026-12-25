@@ -147,6 +147,10 @@ pub struct Window {
     /// if the daemon dies.
     pub pre_manage_rect: Rect,
 
+    /// Whether the window was maximized (`WS_MAXIMIZE`) before flow managed it.
+    #[serde(default)]
+    pub pre_manage_maximized: bool,
+
     /// Preferred unmanaged size, updated on explicit user resize.
     pub last_natural_size: Size,
 
@@ -236,6 +240,7 @@ impl Window {
             process_path,
             state: initial_state,
             pre_manage_rect,
+            pre_manage_maximized: false,
             last_natural_size,
             last_virtual_slot: None,
             tiled_rect: None,

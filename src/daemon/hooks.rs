@@ -75,6 +75,9 @@ impl FlowWM {
     /// [`ScrollingSpace::insert_window`](crate::workspace::ScrollingSpace::insert_window)
     /// for the full algorithm.
     pub(super) fn on_window_created(&mut self, hwnd: isize) -> bool {
+        if self.config.opt_in_only {
+            return true;
+        }
         // `was_tracked` distinguishes a FRESH registration (this call just
         // classified the window) from a de-duplicated duplicate CREATE for an
         // already-managed window. handle_created early-returns None on its
@@ -193,6 +196,17 @@ impl FlowWM {
     ///    [`remove_from_layout_and_refocus`] — removes from layout, pushes
     ///    focus to the successor, and animates remaining windows filling the gap.
     pub(super) fn on_window_minimized(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            if !self.registry.is_tracked(hwnd) {
+                return;
+            }
+            if self.registry.is_tiling_active(hwnd) {
+                self.remove_from_layout_and_refocus(WindowId(hwnd));
+            }
+            remove_float_hwnd(hwnd);
+            self.registry.remove_window(hwnd);
+            return;
+        }
         let was_tiling = self.registry.is_tiling(hwnd);
         self.registry.minimize_window(hwnd);
 
@@ -229,6 +243,20 @@ impl FlowWM {
     /// or hide) removes the window, and the second event sees `is_tiling_active`
     /// as `false` and is a no-op.
     pub(super) fn on_window_hidden(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            if !self.registry.is_tracked(hwnd) {
+                return;
+            }
+            let was_active_tiling = self.registry.is_tiling_active(hwnd);
+            if self.registry.reconcile_visibility(hwnd) == VisibilityChange::Hidden {
+                if was_active_tiling {
+                    self.remove_from_layout_and_refocus(WindowId(hwnd));
+                }
+                remove_float_hwnd(hwnd);
+                self.registry.remove_window(hwnd);
+            }
+            return;
+        }
         let was_active_tiling = self.registry.is_tiling_active(hwnd);
         let change = self.registry.reconcile_visibility(hwnd);
         if change == VisibilityChange::Hidden && was_active_tiling {
@@ -290,6 +318,9 @@ impl FlowWM {
     ///    - `layout.add_window(id)` — re-adds to layout.
     ///    - `animate_layout(applied)` — animates the new window appearing.
     pub(super) fn on_window_restored(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            return;
+        }
         self.registry.restore_window(hwnd);
 
         // After restore, check if the window is now tiling-active.
@@ -359,6 +390,9 @@ impl FlowWM {
     /// gate is the final guard — an `HWND` is unique per window, so a window
     /// already in the registry is ignored.
     pub(super) fn on_window_shown(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            return;
+        }
         // Recovery: a window created invisible (e.g. `wt -p PowerShell`, whose
         // title arrives via NAMECHANGE while still hidden) was missed by both
         // CREATE and NAMECHANGE (both gate on visibility). SHOW is the first
@@ -399,6 +433,14 @@ impl FlowWM {
         // every overlay. Combined with `Border::set_style`'s unchanged-style
         // short-circuit, this makes the focus path O(1) rather than O(N).
         let prev_focus = self.registry.focused().map(|id| id.0);
+
+        if self.config.opt_in_only && !self.registry.is_tracked(hwnd) {
+            self.registry.clear_focused();
+            if let Some(prev) = prev_focus {
+                self.refresh_border_for(prev);
+            }
+            return;
+        }
 
         self.registry.set_focused(hwnd);
 
@@ -511,6 +553,9 @@ impl FlowWM {
     /// still ignored) are filtered inside the registry, so this handler costs
     /// almost nothing when nothing is recoverable.
     pub(super) fn on_window_state_change(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            return;
+        }
         let outcome = self.registry.reclassify_os_state(hwnd);
         if let ReclassifyResult::Recovered { now_tiling: true } = outcome {
             let applied = self.active_scrolling_mut().add_window(WindowId(hwnd));
@@ -546,6 +591,9 @@ impl FlowWM {
     /// apps often fire several `NAMECHANGE`s during initialization, so the
     /// next one will give us another opportunity.
     pub(super) fn on_window_name_change(&mut self, hwnd: isize) {
+        if self.config.opt_in_only {
+            return;
+        }
         if self.registry.is_tracked(hwnd) {
             // Tracked windows fire NAMECHANGE frequently (e.g. a terminal's
             // title updating on every prompt). Re-classifying them would risk

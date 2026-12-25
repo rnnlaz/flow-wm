@@ -169,6 +169,10 @@ pub struct FlowConfig {
     /// aborts startup. The explicit `flow update --check` command is unaffected
     /// by this flag. See (`docs/src/dev-guide/updater.md`).
     pub check_for_updates: bool,
+
+    /// When `true`, manage windows only when explicitly opted in via `set-window`
+    /// (or `toggle-float`), leaving all other windows untouched.
+    pub opt_in_only: bool,
 }
 
 /// Loadout save/restore configuration.
@@ -214,6 +218,7 @@ impl Default for FlowConfig {
             drag: DragConfig::default(),
             loadout: LoadoutConfig::default(),
             check_for_updates: true,
+            opt_in_only: false,
         }
     }
 }
@@ -1130,12 +1135,14 @@ strategy = "original_slot"
                 default_path: "my-loadout.json".into(),
             },
             check_for_updates: false,
+            opt_in_only: true,
         };
 
         let toml_str = toml::to_string(&config).expect("serialize all fields");
         let parsed: FlowConfig = toml::from_str(&toml_str).expect("deserialize all fields");
 
         assert_eq!(parsed.columns_per_screen, 3);
+        assert!(parsed.opt_in_only);
         assert_eq!(parsed.column_width, Some(1200));
         assert_eq!(parsed.min_column_width_px, 400);
         assert_eq!(parsed.min_window_height_px, 120);
@@ -1853,5 +1860,12 @@ default_height = 800
         let parsed: FlowConfig = toml::from_str(toml_str).expect("parse");
         assert_eq!(parsed.floating.default_width, Some(1000));
         assert_eq!(parsed.floating.default_height, None);
+    }
+
+    #[test]
+    fn opt_in_only_defaults_false_and_parses_true() {
+        assert!(!FlowConfig::default().opt_in_only);
+        let parsed: FlowConfig = toml::from_str("opt_in_only = true\n").expect("parse");
+        assert!(parsed.opt_in_only);
     }
 }

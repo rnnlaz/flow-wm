@@ -43,8 +43,8 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow,
@@ -569,12 +569,20 @@ pub fn set_foreground_window(hwnd_val: isize) -> bool {
     let attach_target = should_attach_target
         && unsafe { AttachThreadInput(our_thread_id, target_thread_id, true) }.as_bool();
 
-    send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY);
     let mut success = unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
     let _ = unsafe { BringWindowToTop(target_hwnd) };
-    send_key_event(MENU_MASK_VK, KEYBD_EVENT_FLAGS::default());
-    send_key_event(MENU_MASK_VK, KEYEVENTF_KEYUP);
-    send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+
+    if !success && unsafe { GetForegroundWindow() } != target_hwnd {
+        let alt_held = (unsafe { GetAsyncKeyState(i32::from(VK_MENU.0)) } as u16 & 0x8000) != 0;
+        if !alt_held {
+            send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY);
+            success = unsafe { SetForegroundWindow(target_hwnd) }.as_bool();
+            let _ = unsafe { BringWindowToTop(target_hwnd) };
+            send_key_event(MENU_MASK_VK, KEYBD_EVENT_FLAGS::default());
+            send_key_event(MENU_MASK_VK, KEYEVENTF_KEYUP);
+            send_key_event(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        }
+    }
 
     if !success && unsafe { GetForegroundWindow() } == target_hwnd {
         success = true;

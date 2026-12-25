@@ -170,6 +170,9 @@ pub struct FlowConfig {
 
     /// Loadout save/restore configuration.
     pub loadout: LoadoutConfig,
+
+    /// Built-in Win32 `RegisterHotKey` configuration.
+    pub hotkeys: HotkeyConfig,
     /// Whether `flow start` should query GitHub for a newer release and print a
     /// one-line notification prompting `flow update` when one exists.
     ///
@@ -206,6 +209,45 @@ impl Default for LoadoutConfig {
     }
 }
 
+/// Built-in Win32 `RegisterHotKey` configuration.
+///
+/// Replaces AutoHotkey `WH_KEYBOARD_LL` hooks with native `RegisterHotKey`
+/// bindings managed directly by `flowd.exe`. Disabled by default for backward
+/// compatibility with existing `flow.ahk` setups.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    /// Master switch for built-in Win32 hotkeys.
+    ///
+    /// When `true`, `flowd` registers hotkeys directly via `RegisterHotKey`
+    /// and `flow start --ahk` skips launching `flow.ahk`.
+    pub enabled: bool,
+
+    /// Always-on global hotkey to toggle manage/unmanage (`SetWindow::Cycle`).
+    ///
+    /// Defaults to `"ctrl+alt+d"` because Windows reserves `Win+D`.
+    pub toggle_key: String,
+
+    /// Base modifier for managed-window hotkeys (e.g. `"win"`, `"ctrl+alt"`, `"alt"`).
+    pub modifier: String,
+
+    /// When `true`, management hotkeys are only registered while the foreground
+    /// window is a managed active tiled window, and immediately unregistered
+    /// when focus moves to any floating, unmanaged, or system window.
+    pub scoped_to_managed: bool,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            toggle_key: "ctrl+alt+d".into(),
+            modifier: "win".into(),
+            scoped_to_managed: true,
+        }
+    }
+}
+
 fn default_window_action() -> WindowAction {
     WindowAction::Float
 }
@@ -227,6 +269,7 @@ impl Default for FlowConfig {
             focus: FocusConfig::default(),
             drag: DragConfig::default(),
             loadout: LoadoutConfig::default(),
+            hotkeys: HotkeyConfig::default(),
             check_for_updates: true,
             opt_in_only: false,
         }
@@ -1166,6 +1209,12 @@ strategy = "original_slot"
             loadout: LoadoutConfig {
                 default_path: "my-loadout.json".into(),
             },
+            hotkeys: HotkeyConfig {
+                enabled: true,
+                toggle_key: "win+shift+d".into(),
+                modifier: "ctrl+alt".into(),
+                scoped_to_managed: false,
+            },
             check_for_updates: false,
             opt_in_only: true,
         };
@@ -1204,6 +1253,10 @@ strategy = "original_slot"
         assert_eq!(parsed.drag.edge_scroll_initial_delay_ms, 350);
         assert_eq!(parsed.drag.edge_scroll_repeat_interval_ms, 200);
         assert_eq!(parsed.loadout.default_path, "my-loadout.json");
+        assert!(parsed.hotkeys.enabled);
+        assert_eq!(parsed.hotkeys.toggle_key, "win+shift+d");
+        assert_eq!(parsed.hotkeys.modifier, "ctrl+alt");
+        assert!(!parsed.hotkeys.scoped_to_managed);
         assert!(!parsed.check_for_updates);
     }
 

@@ -468,7 +468,6 @@ pub fn get_shell_window() -> Option<isize> {
     }
 }
 
-<<<<<<< HEAD
 /// Unassigned virtual-key code used as a menu-mask key so releasing a
 /// synthetic Alt keypress never activates the target window's menu bar.
 const MENU_MASK_VK: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
@@ -487,7 +486,8 @@ fn send_key_event(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
         },
     }];
     let _ = unsafe { SendInput(&input, size_of::<INPUT>() as i32) };
-=======
+}
+
 /// Returns the Win32 desktop window handle (`GetDesktopWindow`), or `None`.
 #[must_use]
 pub fn get_desktop_window() -> Option<isize> {
@@ -518,7 +518,6 @@ pub fn show_window_restore(hwnd_val: isize) -> bool {
 pub fn show_window_maximize(hwnd_val: isize) -> bool {
     let hwnd = HWND(hwnd_val as *mut _);
     unsafe { ShowWindow(hwnd, SW_MAXIMIZE) }.as_bool()
->>>>>>> feat/opt-in-window-management
 }
 
 /// Forcefully set a window as the foreground (active) window.

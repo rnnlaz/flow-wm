@@ -467,10 +467,12 @@ fn cmd_start(
     // passed `--no-restore` when the user opted out), so no IPC round-trip
     // happens here — this sidesteps the startup pipe race.
 
-    if ahk {
+    if autostart::should_launch_ahk(ahk, config.hotkeys.enabled) {
         // Launch AHK after the daemon is listening so the first hotkey lands.
         let pid = autostart::spawn_ahk_script()?;
         println!("flow: launched flow.ahk (pid {pid})");
+    } else if ahk && config.hotkeys.enabled {
+        println!("flow: built-in hotkeys enabled; skipping flow.ahk");
     }
 
     maybe_notify_update(&config);

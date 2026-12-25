@@ -39,6 +39,15 @@ use crate::config::dirs::config_dir;
 /// Filename of the autostart shortcut inside the `shell:startup` folder.
 const FLOW_LNK: &str = "flow.lnk";
 
+/// Return `true` when `flow start` should launch `flow.ahk`.
+///
+/// Built-in Win32 hotkeys (`[hotkeys] enabled = true`) replace AutoHotkey
+/// hooks, so `flow.ahk` is skipped even when `--ahk` is passed.
+#[must_use]
+pub fn should_launch_ahk(ahk_flag: bool, hotkeys_enabled: bool) -> bool {
+    ahk_flag && !hotkeys_enabled
+}
+
 /// Resolve the user's `shell:startup` folder.
 ///
 /// This is `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`. Windows
@@ -503,6 +512,14 @@ mod tests {
     #[test]
     fn shortcut_filename_is_stable() {
         assert_eq!(FLOW_LNK, "flow.lnk");
+    }
+
+    #[test]
+    fn should_launch_ahk_skips_when_builtin_hotkeys_enabled() {
+        assert!(should_launch_ahk(true, false));
+        assert!(!should_launch_ahk(true, true));
+        assert!(!should_launch_ahk(false, false));
+        assert!(!should_launch_ahk(false, true));
     }
 
     // ── disable_autostart ──────────────────────────────────────────────────

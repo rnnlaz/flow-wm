@@ -97,6 +97,7 @@ impl FlowWM {
             };
             self.animate_layout(&applied);
             self.reconcile_new_window_focus(hwnd);
+            self.sync_hotkeys_from_os_foreground();
             return true;
         }
 
@@ -196,6 +197,7 @@ impl FlowWM {
         self.focus_border.evict_window(hwnd);
         self.registry.remove_window(hwnd);
         self.sync_focus_border();
+        self.sync_hotkeys_from_os_foreground();
         // Border overlay: cleaned up automatically — `remove_window` drops the
         // Window, whose `border: Option<Border>` field drops the Border, whose
         // Drop impl calls DestroyWindow on the overlay HWND.
@@ -220,6 +222,7 @@ impl FlowWM {
             self.focus_border.evict_window(hwnd);
             self.registry.remove_window(hwnd);
             self.sync_focus_border();
+            self.sync_hotkeys_from_os_foreground();
             return;
         }
         let was_tiling = self.registry.is_tiling(hwnd);
@@ -230,6 +233,7 @@ impl FlowWM {
         }
         // Border overlay: registry now records Minimized ⇒ refresh detaches.
         self.refresh_border_for(hwnd);
+        self.sync_hotkeys_from_os_foreground();
     }
 
     /// Handle `EVENT_OBJECT_HIDE` for a window that may have been tray-hidden
@@ -271,6 +275,7 @@ impl FlowWM {
                 self.focus_border.evict_window(hwnd);
                 self.registry.remove_window(hwnd);
                 self.sync_focus_border();
+                self.sync_hotkeys_from_os_foreground();
             }
             return;
         }
@@ -281,6 +286,7 @@ impl FlowWM {
         }
         // Border overlay: registry now records Hidden ⇒ refresh detaches.
         self.refresh_border_for(hwnd);
+        self.sync_hotkeys_from_os_foreground();
     }
 
     /// Shared window-removal pipeline for destroy and minimize events.
@@ -353,6 +359,7 @@ impl FlowWM {
         }
         // Border overlay: registry now records Active ⇒ refresh re-attaches.
         self.refresh_border_for(hwnd);
+        self.sync_hotkeys_from_os_foreground();
     }
 
     /// Handle `EVENT_OBJECT_SHOW`.
@@ -456,6 +463,11 @@ impl FlowWM {
     /// natural no-op: the focused column is already visible, so
     /// `ensure_focused_visible` returns `None`.
     pub(super) fn on_focus_changed(&mut self, hwnd: isize) {
+        // Update scoped Win32 hotkeys BEFORE the early return for untracked
+        // windows so moving focus to any unmanaged/native/system window
+        // immediately unregisters management hotkeys.
+        self.sync_hotkeys_for_foreground(Some(hwnd));
+
         // Capture the previous focus BEFORE set_focused mutates it: only the
         // previously-focused and newly-focused windows can change border
         // color on a focus switch, so we refresh just those two instead of
@@ -538,7 +550,10 @@ impl FlowWM {
     pub(super) fn reconcile_foreground(&mut self) {
         self.last_foreground_sync = std::time::Instant::now();
 
-        let Some(true_fg) = registry_win32::get_foreground_window() else {
+        let true_fg = registry_win32::get_foreground_window();
+        self.sync_hotkeys_for_foreground(true_fg);
+
+        let Some(true_fg) = true_fg else {
             self.sync_focus_border();
             return;
         };
@@ -608,6 +623,7 @@ impl FlowWM {
         // Border overlay: covers all transitions — Ignored→Tiling (attach),
         // Tiling→Ignored (detach), and no-op cases.
         self.refresh_border_for(hwnd);
+        self.sync_hotkeys_from_os_foreground();
     }
 
     /// Handle `EVENT_OBJECT_NAMECHANGE` — Option A recovery for windows whose

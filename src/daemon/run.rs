@@ -77,9 +77,10 @@ use windows::Win32::Foundation::WAIT_OBJECT_0;
 use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    TranslateMessage,
+    TranslateMessage, WM_HOTKEY,
 };
 
+use crate::ipc::message::SocketResponse;
 use crate::registry::HookEvent;
 
 use super::types::FlowWM;
@@ -367,6 +368,17 @@ impl FlowWM {
         // PeekMessageW returns BOOL — true if a message was available.
         // PM_REMOVE removes it from the queue; the loop ends once empty.
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+            if msg.message == WM_HOTKEY {
+                let hotkey_id = msg.wParam.0 as i32;
+                if let Some(ipc_msg) = self.hotkeys.message_for_id(hotkey_id).cloned() {
+                    log::debug!("hotkey: id={hotkey_id} -> {ipc_msg:?}");
+                    let response = self.dispatch(&ipc_msg);
+                    if let SocketResponse::Error { message } = response {
+                        log::debug!("hotkey: id={hotkey_id} dispatch error: {message}");
+                    }
+                }
+                continue;
+            }
             // TranslateMessage (virtual-key → character) and DispatchMessageW
             // (invoke the target window's wndproc) are both infallible in
             // practice for these message types — ignore their return values.

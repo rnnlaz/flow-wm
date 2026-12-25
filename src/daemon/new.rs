@@ -285,6 +285,8 @@ impl FlowWM {
             workspaces.push(Workspace::new(WorkspaceId(id), empty_scrolling));
         }
 
+        let hotkeys = super::hotkeys::HotkeyManager::new(&app_config.hotkeys);
+
         let mut manager = Self {
             registry,
             history,
@@ -309,11 +311,14 @@ impl FlowWM {
             last_foreground_sync: std::time::Instant::now(),
             resize_detent: None,
             focus_border: super::borders::FocusBorder::new(),
+            hotkeys,
         };
         if !manager.config.opt_in_only {
             manager.populate_existing_floats();
             manager.refresh_all_border_styles();
         }
+        // Register built-in Win32 hotkeys if enabled in config.
+        manager.init_hotkeys();
         Ok(manager)
     }
 
@@ -403,6 +408,7 @@ impl FlowWM {
             last_foreground_sync: std::time::Instant::now(),
             resize_detent: None,
             focus_border: super::borders::FocusBorder::new(),
+            hotkeys: super::hotkeys::HotkeyManager::disabled(),
         }
     }
 }

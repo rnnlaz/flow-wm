@@ -1286,6 +1286,7 @@ impl FlowWM {
         //    the idempotent save + pipeline-refresh logic.
         if matches!(response, SocketResponse::Ok) {
             self.record_learned_transition(action, &exe, &class);
+            self.sync_hotkeys_from_os_foreground();
         }
 
         response
@@ -1400,6 +1401,7 @@ impl FlowWM {
                 self.refresh_border_for(prev);
             }
         }
+        self.sync_hotkeys_for_foreground(Some(hwnd_val));
 
         SocketResponse::Ok
     }
@@ -1448,6 +1450,7 @@ impl FlowWM {
         if pre_manage_maximized {
             let _ = registry_win32::show_window_maximize(hwnd_val);
         }
+        self.sync_hotkeys_from_os_foreground();
 
         SocketResponse::Ok
     }
@@ -1769,6 +1772,9 @@ impl FlowWM {
             Ok(rules) => self.registry.set_user_rules(rules),
             Err(error) => log::warn!("flowd: {error}; keeping current window rules"),
         }
+
+        // Reconfigure built-in Win32 hotkeys for the reloaded config.
+        self.reconfigure_hotkeys();
 
         SocketResponse::Ok
     }

@@ -154,3 +154,20 @@ edge_scroll_repeat_interval_ms = 240
 #                   `flow loadout save` and `flow loadout restore`
 [loadout]
 default_path = "loadout.json"
+
+# Built-in Win32 RegisterHotKey settings.
+#
+# Replaces AutoHotkey low-level keyboard hooks with native Win32 hotkeys
+# managed directly inside flowd.exe so UIPI boundaries (such as Windows
+# Security / Passkey dialogs) never leave modifier keys stuck.
+#
+# - enabled:           master switch (false = keep using flow.ahk)
+# - toggle_key:        always-on global hotkey to toggle manage/unmanage
+# - modifier:          base modifier for managed-window hotkeys ("win", "ctrl+alt", "alt", etc.)
+# - scoped_to_managed: when true, management hotkeys are only registered while
+#                      a managed tiled window is focused
+[hotkeys]
+enabled = false
+toggle_key = "ctrl+alt+d"
+modifier = "win"
+scoped_to_managed = true

@@ -235,7 +235,7 @@ fn unregister_hotkey(id: i32) {
     }
 }
 
-/// Hook point for the `o` column-width cycle hotkey.
+/// Hook point for the `l` column-width cycle hotkey.
 ///
 /// Dispatches `ExpandColumn` on `master`; branches with a dedicated
 /// `CycleColumnWidth` message can swap this single helper.
@@ -490,7 +490,7 @@ pub(super) fn build_hotkey_bindings(
         u32::from(VK_OEM_PERIOD.0),
         SocketMessage::ExpandColumn,
     );
-    push(none, "o", u32::from(b'O'), column_width_cycle_message());
+    push(none, "l", u32::from(b'L'), column_width_cycle_message());
     push(none, "c", u32::from(b'C'), SocketMessage::Center);
     push(none, "q", u32::from(b'Q'), SocketMessage::CloseWindow);
 
@@ -592,7 +592,7 @@ mod tests {
             }
         );
 
-        // 4*(j,Left,k,Right) + 2*(Up,Down) + 5*(, . o c q) + 20*(1..=0 + Shift) = 45
+        // 4*(j,Left,k,Right) + 2*(Up,Down) + 5*(, . l c q) + 20*(1..=0 + Shift) = 45
         assert_eq!(managed.len(), 45);
 
         let find = |mods: HOT_KEY_MODIFIERS, vk: u32| {
@@ -633,7 +633,7 @@ mod tests {
             Some(&SocketMessage::ExpandColumn)
         );
         assert_eq!(
-            find(MOD_WIN, u32::from(b'O')),
+            find(MOD_WIN, u32::from(b'L')),
             Some(&SocketMessage::ExpandColumn)
         );
         assert_eq!(find(MOD_WIN, u32::from(b'C')), Some(&SocketMessage::Center));

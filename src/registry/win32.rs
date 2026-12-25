@@ -47,12 +47,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetCursorPos, GetDesktopWindow,
+    GetForegroundWindow, GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    IsZoomed, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 use windows::core::PWSTR;
 
@@ -468,6 +468,7 @@ pub fn get_shell_window() -> Option<isize> {
     }
 }
 
+<<<<<<< HEAD
 /// Unassigned virtual-key code used as a menu-mask key so releasing a
 /// synthetic Alt keypress never activates the target window's menu bar.
 const MENU_MASK_VK: VIRTUAL_KEY = VIRTUAL_KEY(0xe8);
@@ -486,6 +487,38 @@ fn send_key_event(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) {
         },
     }];
     let _ = unsafe { SendInput(&input, size_of::<INPUT>() as i32) };
+=======
+/// Returns the Win32 desktop window handle (`GetDesktopWindow`), or `None`.
+#[must_use]
+pub fn get_desktop_window() -> Option<isize> {
+    let hwnd = unsafe { GetDesktopWindow() };
+    if hwnd.0.is_null() {
+        None
+    } else {
+        Some(hwnd.0 as isize)
+    }
+}
+
+/// Returns `true` if the window has the `WS_CHILD` style.
+#[must_use]
+pub fn is_child_window(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+    (WINDOW_STYLE(style as u32) & WS_CHILD) != WINDOW_STYLE(0)
+}
+
+/// Restore a maximized or minimized window via `ShowWindow(SW_RESTORE)`.
+#[must_use]
+pub fn show_window_restore(hwnd_val: isize) -> bool {
+    let hwnd = HWND(hwnd_val as *mut _);
+    unsafe { ShowWindow(hwnd, SW_RESTORE) }.as_bool()
+}
+
+/// Maximize a window via `ShowWindow(SW_MAXIMIZE)`.
+#[must_use]
+pub fn show_window_maximize(hwnd_val: isize) -> bool {
+    let hwnd = HWND(hwnd_val as *mut _);
+    unsafe { ShowWindow(hwnd, SW_MAXIMIZE) }.as_bool()
+>>>>>>> feat/opt-in-window-management
 }
 
 /// Forcefully set a window as the foreground (active) window.

@@ -433,7 +433,9 @@ impl FlowWM {
         // 1. Retry pending window creations.
         //    handle_created re-checks visibility, title, styles — all of
         //    which may have changed since the initial Created event.
-        if !self.pending_creations.is_empty() {
+        if self.config.opt_in_only {
+            self.pending_creations.clear();
+        } else if !self.pending_creations.is_empty() {
             // Move the Vec out to avoid borrowing self while iterating.
             let pending = std::mem::take(&mut self.pending_creations);
             let mut still_pending = Vec::new();
@@ -457,11 +459,7 @@ impl FlowWM {
             log::debug!("hook: received {event:?}");
             match event {
                 HookEvent::Created { hwnd } => {
-                    // Try to classify immediately. EVENT_OBJECT_CREATE fires
-                    // early in the lifecycle — the window may not be visible
-                    // or have its title set yet. If classification fails,
-                    // defer to pending_creations for retry.
-                    if !self.on_window_created(hwnd) {
+                    if !self.config.opt_in_only && !self.on_window_created(hwnd) {
                         self.pending_creations.push((hwnd, 0));
                     }
                 }

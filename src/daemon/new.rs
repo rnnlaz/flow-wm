@@ -92,8 +92,12 @@ impl FlowWM {
             registry.set_learned_rules(history.rules().to_vec());
         }
 
-        // 2. Scan existing windows before hooks start.
-        registry.scan_existing_windows()?;
+        // 2. Scan existing windows before hooks start (skipped in opt-in mode).
+        if app_config.opt_in_only {
+            log::info!("init: opt_in_only enabled — starting with empty managed set");
+        } else {
+            registry.scan_existing_windows()?;
+        }
 
         // 3. Get monitor geometry via Win32 — both the full physical screen
         //    rect (for parking workspaces off-screen) and the taskbar-excluded
@@ -140,7 +144,9 @@ impl FlowWM {
             tiling_ids.len(),
             widths
         );
-        let initial_diff = if !tiling_ids.is_empty() {
+        let initial_diff = if app_config.opt_in_only {
+            None
+        } else if !tiling_ids.is_empty() {
             // Query the actual foreground window so init focuses the column
             // the user was last interacting with, rather than blindly picking
             // the rightmost window.
@@ -304,20 +310,10 @@ impl FlowWM {
             resize_detent: None,
             focus_border: super::borders::FocusBorder::new(),
         };
-        // Adopt pre-existing float-classified windows (found during the init
-        // scan) into workspace 1's FloatingSpace, at their current on-screen
-        // position. Without this they'd be tracked in the registry but absent
-        // from FloatingSpace (so workspace switching would strand them) and
-        // borderless (refresh_all_border_styles below would seat a border at
-        // their zero placeholder rect). No animation: a separate animate call
-        // would interrupt the in-flight tiling init animation
-        // (InterruptPolicy::RetargetFromCurrent). The windows are already where
-        // they should be, so adoption-in-place is both safe and non-disruptive.
-        manager.populate_existing_floats();
-        // Initial border overlay attach for windows found during the scan.
-        // Idempotent and O(N) where N = tracked windows. Runs after
-        // populate_existing_floats so float overlays seat at the adopted rect.
-        manager.refresh_all_border_styles();
+        if !manager.config.opt_in_only {
+            manager.populate_existing_floats();
+            manager.refresh_all_border_styles();
+        }
         Ok(manager)
     }
 

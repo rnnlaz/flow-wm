@@ -51,6 +51,10 @@ min_row_height_px = 100
 # of this flag. Set to false to silence the start-time notification.
 check_for_updates = true
 
+# When true, windows are not automatically tiled or floated on startup or creation.
+# Only windows explicitly toggled via `set-window` / `toggle-float` are managed.
+opt_in_only = false
+
 # Padding / spacing settings in pixels.
 #
 # - window_gap: uniform gap between all elements (windows and screen edges)

@@ -1219,6 +1219,10 @@ impl FlowWM {
     /// See (`docs/src/dev-guide/floating-space.md`) for the tile↔float
     /// transition design.
     fn dispatch_set_window(&mut self, mode: WindowMode) -> SocketResponse {
+        if self.config.opt_in_only {
+            return self.dispatch_set_window_opt_in(mode);
+        }
+
         // 1. Get the OS-focused window from the registry.
         let focused = match self.registry.focused() {
             Some(f) => f,
@@ -1285,6 +1289,167 @@ impl FlowWM {
         }
 
         response
+    }
+
+    /// Opt-in mode `SetWindow` handler: explicitly joins or releases the live
+    /// OS foreground window.
+    fn dispatch_set_window_opt_in(&mut self, mode: WindowMode) -> SocketResponse {
+        let Some(fg_hwnd) = registry_win32::get_foreground_window() else {
+            return SocketResponse::Error {
+                message: "no foreground window".into(),
+            };
+        };
+
+        let is_managed = self.registry.is_tracked(fg_hwnd);
+        match resolve_opt_in_action(mode, is_managed) {
+            OptInAction::NoOp => SocketResponse::Ok,
+            OptInAction::Join => self.opt_in_join_window(fg_hwnd),
+            OptInAction::Leave => self.opt_in_leave_window(fg_hwnd),
+        }
+    }
+
+    /// Join an unmanaged foreground window into `ScrollingSpace`, capturing its
+    /// native pre-manage rect and maximized state first.
+    fn opt_in_join_window(&mut self, hwnd_val: isize) -> SocketResponse {
+        let hwnd = HWND(hwnd_val as *mut _);
+
+        if registry_win32::get_shell_window() == Some(hwnd_val)
+            || registry_win32::get_desktop_window() == Some(hwnd_val)
+        {
+            return SocketResponse::Error {
+                message: "cannot manage shell or desktop window".into(),
+            };
+        }
+        if !registry_win32::is_window_visible(hwnd) {
+            return SocketResponse::Error {
+                message: "cannot manage invisible window".into(),
+            };
+        }
+        if registry_win32::is_cloaked(hwnd) {
+            return SocketResponse::Error {
+                message: "cannot manage cloaked window".into(),
+            };
+        }
+        if registry_win32::is_iconic(hwnd) {
+            return SocketResponse::Error {
+                message: "cannot manage minimized window".into(),
+            };
+        }
+        if !registry_win32::is_alt_tab_visible(hwnd) || registry_win32::is_child_window(hwnd) {
+            return SocketResponse::Error {
+                message: "cannot manage tool or child window".into(),
+            };
+        }
+
+        let class = registry_win32::get_class_name(hwnd).unwrap_or_default();
+        if is_shell_window_class(&class) {
+            return SocketResponse::Error {
+                message: "cannot manage shell or desktop window".into(),
+            };
+        }
+
+        let pre_manage_rect = match registry_win32::get_window_rect(hwnd) {
+            Ok(rect) if rect.width > 0 && rect.height > 0 => rect,
+            Ok(_) => {
+                return SocketResponse::Error {
+                    message: "cannot manage zero-size window".into(),
+                };
+            }
+            Err(e) => {
+                return SocketResponse::Error {
+                    message: format!("failed to query window rect: {e}"),
+                };
+            }
+        };
+
+        let was_maximized = registry_win32::is_zoomed(hwnd);
+        if was_maximized {
+            let _ = registry_win32::show_window_restore(hwnd_val);
+        }
+
+        let info = match registry_win32::get_window_info(hwnd) {
+            Ok(info) => info,
+            Err(e) => {
+                return SocketResponse::Error {
+                    message: format!("failed to query window info: {e}"),
+                };
+            }
+        };
+
+        let prev_focus = self.registry.focused().map(|id| id.0);
+        self.registry
+            .register_opt_in_window(&info, pre_manage_rect, was_maximized);
+
+        let wid = WindowId(hwnd_val);
+        let applied = match self.remembered_width_for(wid) {
+            Some(w) => self
+                .active_scrolling_mut()
+                .insert_window_with_exact_width(wid, w),
+            None => self.active_scrolling_mut().insert_window(wid),
+        };
+        self.animate_layout(&applied);
+
+        self.registry.set_focused(hwnd_val);
+        if self.config.borders.focused_tiled_only {
+            self.sync_focus_border();
+        } else {
+            self.refresh_border_for(hwnd_val);
+            if let Some(prev) = prev_focus
+                && prev != hwnd_val
+            {
+                self.refresh_border_for(prev);
+            }
+        }
+
+        SocketResponse::Ok
+    }
+
+    /// Release a managed window back to native Windows management, restoring
+    /// its saved pre-manage rect (and maximized state if applicable).
+    fn opt_in_leave_window(&mut self, hwnd_val: isize) -> SocketResponse {
+        let Some((pre_manage_rect, pre_manage_maximized, was_tiling)) =
+            self.registry.get_window(HWND(hwnd_val as *mut _)).map(|w| {
+                (
+                    w.pre_manage_rect,
+                    w.pre_manage_maximized,
+                    matches!(w.state, WindowState::Tiling(_)),
+                )
+            })
+        else {
+            return SocketResponse::Error {
+                message: "window not found in registry".into(),
+            };
+        };
+
+        let wid = WindowId(hwnd_val);
+        if was_tiling {
+            let applied = self.active_scrolling_mut().remove_window(wid);
+            if applied.actual_layout.entries.is_empty() {
+                self.animator.cancel();
+            } else {
+                self.animate_layout(&applied);
+            }
+        }
+        self.active_workspace_mut().floating.remove(wid);
+        remove_float_hwnd(hwnd_val);
+
+        // Unregister first so the border overlay is dropped immediately.
+        self.focus_border.evict_window(hwnd_val);
+        self.registry.remove_window(hwnd_val);
+        self.sync_focus_border();
+
+        let _ = registry_win32::set_window_rect(
+            hwnd_val,
+            pre_manage_rect.x,
+            pre_manage_rect.y,
+            pre_manage_rect.width,
+            pre_manage_rect.height,
+        );
+        if pre_manage_maximized {
+            let _ = registry_win32::show_window_maximize(hwnd_val);
+        }
+
+        SocketResponse::Ok
     }
 
     /// Persist a `set-window` transition to `history-flow-rules.toml`.
@@ -1675,6 +1840,35 @@ const fn resolve_set_window_action(
     }
 }
 
+/// Resolved opt-in `SetWindow` action from requested mode and managed status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptInAction {
+    /// Register the unmanaged foreground window and insert into `ScrollingSpace`.
+    Join,
+    /// Remove the managed window, restore its native geometry, and unregister it.
+    Leave,
+    /// Window already satisfies the requested mode.
+    NoOp,
+}
+
+/// Resolve a `SetWindow` mode when `opt_in_only = true`.
+const fn resolve_opt_in_action(mode: WindowMode, is_managed: bool) -> OptInAction {
+    match (mode, is_managed) {
+        (WindowMode::Cycle, false) | (WindowMode::Tile, false) => OptInAction::Join,
+        (WindowMode::Cycle, true) | (WindowMode::Float, true) => OptInAction::Leave,
+        (WindowMode::Tile, true) | (WindowMode::Float, false) => OptInAction::NoOp,
+    }
+}
+
+/// Returns `true` for Windows shell/desktop/taskbar window classes that must
+/// never be managed.
+fn is_shell_window_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    )
+}
+
 /// Map a resolved transition to the learned-rule action it should produce.
 ///
 /// Returns `None` for [`SetWindowAction::NoOp`] — a no-op transition carries
@@ -2050,5 +2244,84 @@ mod tests {
             matches!(resp, SocketResponse::Error { .. }),
             "expected Error (guard passed through to layout), got {resp:?}"
         );
+    }
+
+    // ── Opt-in explicit management tests ──────────────────────────────
+
+    #[test]
+    fn resolve_opt_in_action_covers_all_modes() {
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Cycle, false),
+            OptInAction::Join
+        );
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Cycle, true),
+            OptInAction::Leave
+        );
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Tile, false),
+            OptInAction::Join
+        );
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Tile, true),
+            OptInAction::NoOp
+        );
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Float, false),
+            OptInAction::NoOp
+        );
+        assert_eq!(
+            resolve_opt_in_action(WindowMode::Float, true),
+            OptInAction::Leave
+        );
+    }
+
+    #[test]
+    fn shell_window_class_rejects_desktop_and_taskbar() {
+        assert!(is_shell_window_class("Progman"));
+        assert!(is_shell_window_class("WorkerW"));
+        assert!(is_shell_window_class("Shell_TrayWnd"));
+        assert!(is_shell_window_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_shell_window_class("Chrome_WidgetWin_1"));
+        assert!(!is_shell_window_class("Notepad"));
+    }
+
+    #[test]
+    fn opt_in_zero_touch_hooks_ignore_unmanaged_and_unregister_managed() {
+        let mut flow =
+            flow_with_focused_state(WindowState::Tiling(TilingState::Active { col: 0, row: 0 }));
+        flow.config.opt_in_only = true;
+
+        // Unmanaged hwnd must never be registered or queued by lifecycle hooks.
+        let unmanaged: isize = 0x20002;
+        assert!(flow.on_window_created(unmanaged));
+        flow.on_window_shown(unmanaged);
+        flow.on_window_name_change(unmanaged);
+        flow.on_window_state_change(unmanaged);
+        flow.on_window_restored(unmanaged);
+        assert!(!flow.registry.is_tracked(unmanaged));
+        assert!(flow.pending_creations.is_empty());
+
+        // Focusing an unmanaged window clears tracked focus without registering it.
+        flow.on_focus_changed(unmanaged);
+        assert_eq!(flow.registry.focused(), None);
+        assert!(!flow.registry.is_tracked(unmanaged));
+
+        // Minimizing a managed window removes it from ScrollingSpace and unregisters it.
+        flow.on_window_minimized(TEST_HWND);
+        assert!(!flow.registry.is_tracked(TEST_HWND));
+        assert!(flow.active_scrolling().virtual_layout().columns.is_empty());
+    }
+
+    #[test]
+    fn opt_in_leave_window_removes_from_layout_and_registry() {
+        let mut flow =
+            flow_with_focused_state(WindowState::Tiling(TilingState::Active { col: 0, row: 0 }));
+        flow.config.opt_in_only = true;
+
+        assert_eq!(flow.opt_in_leave_window(TEST_HWND), SocketResponse::Ok);
+        assert!(!flow.registry.is_tracked(TEST_HWND));
+        assert_eq!(flow.registry.focused(), None);
+        assert!(flow.active_scrolling().virtual_layout().columns.is_empty());
     }
 }

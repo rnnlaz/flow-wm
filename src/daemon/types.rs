@@ -211,6 +211,9 @@ pub struct FlowWM {
     /// focus — closing the gap when `EVENT_SYSTEM_FOREGROUND` is dropped under
     /// rapid window churn. (`docs/src/dev-guide/event-pipelines.md`)
     pub(super) last_foreground_sync: std::time::Instant,
+
+    /// Built-in Win32 `RegisterHotKey` manager (main thread only).
+    pub(super) hotkeys: super::hotkeys::HotkeyManager,
 }
 
 impl FlowWM {
@@ -288,5 +291,37 @@ impl FlowWM {
     #[allow(dead_code)] // API surface for upcoming floating-window management.
     pub(super) fn active_floating_mut(&mut self) -> &mut FloatingSpace {
         self.active_monitor_mut().active_floating_mut()
+    }
+
+    /// Activate built-in Win32 hotkeys for the current OS foreground window.
+    pub(super) fn init_hotkeys(&mut self) {
+        let fg_managed = crate::registry::win32::get_foreground_window()
+            .is_some_and(|hwnd| self.registry.is_tiling_active(hwnd));
+        self.hotkeys.activate(fg_managed);
+    }
+
+    /// Synchronize scoped managed hotkeys for an explicit OS foreground HWND.
+    pub(super) fn sync_hotkeys_for_foreground(&mut self, fg_hwnd: Option<isize>) {
+        if !self.hotkeys.is_enabled() {
+            return;
+        }
+        let is_managed_tiled = fg_hwnd.is_some_and(|hwnd| self.registry.is_tiling_active(hwnd));
+        self.hotkeys.set_managed_active(is_managed_tiled);
+    }
+
+    /// Query `GetForegroundWindow()` and synchronize scoped managed hotkeys.
+    pub(super) fn sync_hotkeys_from_os_foreground(&mut self) {
+        if !self.hotkeys.is_enabled() {
+            return;
+        }
+        let fg_hwnd = crate::registry::win32::get_foreground_window();
+        self.sync_hotkeys_for_foreground(fg_hwnd);
+    }
+
+    /// Reconfigure built-in hotkeys after a config reload.
+    pub(super) fn reconfigure_hotkeys(&mut self) {
+        let fg_managed = crate::registry::win32::get_foreground_window()
+            .is_some_and(|hwnd| self.registry.is_tiling_active(hwnd));
+        self.hotkeys.reconfigure(&self.config.hotkeys, fg_managed);
     }
 }

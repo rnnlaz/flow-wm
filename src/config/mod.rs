@@ -41,4 +41,5 @@ pub use lifecycle::{
 };
 pub use types::BorderConfig;
 pub use types::FlowConfig;
+pub use types::HotkeyConfig;
 pub use types::WindowRulesConfig;

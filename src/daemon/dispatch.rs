@@ -1175,6 +1175,7 @@ impl FlowWM {
         //    the idempotent save + pipeline-refresh logic.
         if matches!(response, SocketResponse::Ok) {
             self.record_learned_transition(action, &exe, &class);
+            self.sync_hotkeys_from_os_foreground();
         }
 
         response
@@ -1449,6 +1450,9 @@ impl FlowWM {
             Ok(rules) => self.registry.set_user_rules(rules),
             Err(error) => log::warn!("flowd: {error}; keeping current window rules"),
         }
+
+        // Reconfigure built-in Win32 hotkeys for the reloaded config.
+        self.reconfigure_hotkeys();
 
         SocketResponse::Ok
     }

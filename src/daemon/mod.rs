@@ -29,6 +29,7 @@
 //! - [`new`] — constructor ([`FlowWM::new`])
 //! - [`run`] — main event loop ([`FlowWM::run`] and event routing)
 //! - [`hooks`] — Win32 hook event handlers
+//! - [`hotkeys`] — built-in Win32 `RegisterHotKey` manager
 //! - [`borders`] — border overlay lifecycle (attach/detach/recolor helpers)
 //! - [`dispatch`] — IPC command dispatch router and action handlers
 //! - [`query`] — query handlers (extracted from dispatch)
@@ -50,6 +51,7 @@ mod drag;
 mod edge_scroll;
 mod floating_sync;
 mod hooks;
+mod hotkeys;
 mod loadout;
 mod new;
 mod query;

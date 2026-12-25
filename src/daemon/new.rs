@@ -253,6 +253,8 @@ impl FlowWM {
             workspaces.push(Workspace::new(WorkspaceId(id), empty_scrolling));
         }
 
+        let hotkeys = super::hotkeys::HotkeyManager::new(&app_config.hotkeys);
+
         let mut manager = Self {
             registry,
             history,
@@ -275,6 +277,7 @@ impl FlowWM {
             float_resume_deadline: None,
             drag_state: None,
             last_foreground_sync: std::time::Instant::now(),
+            hotkeys,
         };
         // Adopt pre-existing float-classified windows (found during the init
         // scan) into workspace 1's FloatingSpace, at their current on-screen
@@ -290,6 +293,8 @@ impl FlowWM {
         // Idempotent and O(N) where N = tracked windows. Runs after
         // populate_existing_floats so float overlays seat at the adopted rect.
         manager.refresh_all_border_styles();
+        // Register built-in Win32 hotkeys if enabled in config.
+        manager.init_hotkeys();
         Ok(manager)
     }
 
@@ -377,6 +382,7 @@ impl FlowWM {
             float_resume_deadline: None,
             drag_state: None,
             last_foreground_sync: std::time::Instant::now(),
+            hotkeys: super::hotkeys::HotkeyManager::disabled(),
         }
     }
 }
